@@ -40,8 +40,14 @@
 #include <QBoxLayout>
 #include <QEvent>
 #include <QGuiApplication>
+#include <QGestureEvent>
 #include <QLabel>
+#include <QLineEdit>
+#include <QTouchEvent>
+#include <QWheelEvent>
+#include <QtMath>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QScreen>
@@ -124,23 +130,23 @@ const char *mobileStyleSheet = R"(
 #DkMobileEditPanel QLabel#DkMobileSliderValue {
     color: #00ccff;
 }
-#DkMobileEditPanel QSlider {
+#DkMobileEditPanel QSlider, #DkMobileCropBar QSlider {
     background: transparent;
     min-height: 40px;
 }
-#DkMobileEditPanel QSlider::groove:horizontal {
+#DkMobileEditPanel QSlider::groove:horizontal, #DkMobileCropBar QSlider::groove:horizontal {
     height: 4px;
     background: #6e6e6e;
     border-radius: 2px;
 }
-#DkMobileEditPanel QSlider::sub-page:horizontal {
+#DkMobileEditPanel QSlider::sub-page:horizontal, #DkMobileCropBar QSlider::sub-page:horizontal {
     background: #00ccff;
     border-radius: 2px;
 }
-#DkMobileEditPanel QSlider[bipolar="true"]::sub-page:horizontal {
+#DkMobileEditPanel QSlider[bipolar="true"]::sub-page:horizontal, #DkMobileCropBar QSlider[bipolar="true"]::sub-page:horizontal {
     background: #6e6e6e;
 }
-#DkMobileEditPanel QSlider::handle:horizontal {
+#DkMobileEditPanel QSlider::handle:horizontal, #DkMobileCropBar QSlider::handle:horizontal {
     background: #f0f0f0;
     width: 26px;
     height: 26px;
@@ -233,6 +239,365 @@ void DkMobileMenuButton::paintEvent(QPaintEvent *)
     p.setPen(Qt::NoPen);
     p.fillPath(rim, QColor(255, 255, 255, 140));
     p.fillPath(body, isDown() ? QColor(0, 204, 255) : QColor(40, 40, 40, 209));
+}
+
+namespace
+{
+// the viewport below grabs these gestures and would zoom or pan the image:
+// an overlay grabs them itself and swallows them
+void grabViewGestures(QWidget *w)
+{
+    w->grabGesture(Qt::PinchGesture);
+    w->grabGesture(Qt::PanGesture);
+    w->grabGesture(Qt::SwipeGesture);
+}
+
+// keys typed while an overlay is open must not trigger the shortcuts of the window (zoom, panels, next image...)
+bool swallowShortcut(QEvent *event)
+{
+    if (event->type() == QEvent::ShortcutOverride) {
+        event->accept();
+        return true;
+    }
+    return false;
+}
+
+bool swallowGesture(QEvent *event)
+{
+    if (event->type() == QEvent::Gesture) {
+        auto *ge = static_cast<QGestureEvent *>(event);
+        const auto gestures = ge->gestures();
+        for (QGesture *g : gestures)
+            ge->accept(g);
+        ge->accept();
+        return true;
+    }
+    if (event->type() == QEvent::GestureOverride) {
+        event->accept();
+        return true;
+    }
+    return false;
+}
+}
+
+// DkMobileDrawOverlay --------------------------------------------------------------------
+DkMobileDrawOverlay::DkMobileDrawOverlay(QWidget *parent)
+    : QWidget(parent)
+{
+    setCursor(Qt::CrossCursor);
+    setFocusPolicy(Qt::StrongFocus);
+    grabViewGestures(this);
+    hide();
+}
+
+// nothing may reach the viewport while drawing: the image keeps its zoom
+bool DkMobileDrawOverlay::event(QEvent *event)
+{
+    if (swallowGesture(event) || swallowShortcut(event))
+        return true;
+
+    if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
+        event->accept();
+        return true;
+    }
+
+    return QWidget::event(event);
+}
+
+void DkMobileDrawOverlay::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    mousePressEvent(event); // a fast second stroke
+    event->accept();
+}
+
+void DkMobileDrawOverlay::wheelEvent(QWheelEvent *event)
+{
+    event->accept();
+}
+
+QColor DkMobileDrawOverlay::color()
+{
+    return QColor(255, 0, 0);
+}
+
+qreal DkMobileDrawOverlay::penWidth()
+{
+    return 5.0;
+}
+
+void DkMobileDrawOverlay::clear()
+{
+    mStrokes.clear();
+    mDrawing = false;
+    update();
+    emit strokesChanged();
+}
+
+void DkMobileDrawOverlay::undoStroke()
+{
+    if (mStrokes.isEmpty())
+        return;
+
+    mStrokes.removeLast();
+    update();
+    emit strokesChanged();
+}
+
+bool DkMobileDrawOverlay::isEmpty() const
+{
+    return mStrokes.isEmpty();
+}
+
+const QVector<QPolygonF> &DkMobileDrawOverlay::strokes() const
+{
+    return mStrokes;
+}
+
+void DkMobileDrawOverlay::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(color(), penWidth(), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+
+    for (const QPolygonF &s : std::as_const(mStrokes)) {
+        if (s.size() == 1)
+            p.drawPoint(s.first());
+        else
+            p.drawPolyline(s);
+    }
+}
+
+void DkMobileDrawOverlay::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() != Qt::LeftButton)
+        return;
+
+    mStrokes.append(QPolygonF() << event->position());
+    mDrawing = true;
+    update();
+    emit strokesChanged();
+}
+
+void DkMobileDrawOverlay::mouseMoveEvent(QMouseEvent *event)
+{
+    if (!mDrawing || mStrokes.isEmpty())
+        return;
+
+    mStrokes.last() << event->position();
+    update();
+}
+
+void DkMobileDrawOverlay::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton)
+        mDrawing = false;
+}
+
+// DkMobileTextOverlay --------------------------------------------------------------------
+DkMobileTextOverlay::DkMobileTextOverlay(QWidget *parent)
+    : QWidget(parent)
+{
+    setAttribute(Qt::WA_AcceptTouchEvents);
+    setCursor(Qt::SizeAllCursor);
+    setFocusPolicy(Qt::StrongFocus);
+    grabViewGestures(this);
+    hide();
+}
+
+void DkMobileTextOverlay::reset()
+{
+    mText.clear();
+    mCenter = QPointF(width() / 2.0, height() * 0.4);
+    mScale = 1.0;
+    mRotation = 0.0;
+    mTouchPoints = 0;
+    update();
+}
+
+void DkMobileTextOverlay::setText(const QString &text)
+{
+    mText = text;
+    update();
+}
+
+QString DkMobileTextOverlay::text() const
+{
+    return mText;
+}
+
+void DkMobileTextOverlay::setBackgroundOpacity(qreal opacity)
+{
+    mBgOpacity = qBound(0.0, opacity, 1.0);
+    update();
+}
+
+qreal DkMobileTextOverlay::backgroundOpacity() const
+{
+    return mBgOpacity;
+}
+
+QPointF DkMobileTextOverlay::center() const
+{
+    return mCenter;
+}
+
+qreal DkMobileTextOverlay::scale() const
+{
+    return mScale;
+}
+
+qreal DkMobileTextOverlay::rotation() const
+{
+    return mRotation;
+}
+
+void DkMobileTextOverlay::paintLabel(QPainter &p, const QString &text, qreal backgroundOpacity)
+{
+    if (text.isEmpty())
+        return;
+
+    QFont f = p.font();
+    f.setPixelSize(30);
+    f.setBold(true);
+    p.setFont(f);
+
+    const QFontMetricsF fm(f);
+    QRectF tr = fm.boundingRect(QRectF(), Qt::AlignCenter, text);
+    tr.moveCenter(QPointF(0, 0));
+    const QRectF box = tr.adjusted(-14, -7, 14, 7);
+
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setRenderHint(QPainter::TextAntialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0, 0, 0, qRound(255 * qBound(0.0, backgroundOpacity, 1.0))));
+    p.drawRoundedRect(box, 7, 7);
+    p.setPen(Qt::white);
+    p.drawText(tr, Qt::AlignCenter, text);
+}
+
+void DkMobileTextOverlay::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.translate(mCenter);
+    p.rotate(mRotation);
+    p.scale(mScale, mScale);
+    paintLabel(p, mText, mBgOpacity);
+}
+
+void DkMobileTextOverlay::scaleBy(qreal factor)
+{
+    mScale = qBound(0.3, mScale * factor, 15.0);
+}
+
+bool DkMobileTextOverlay::event(QEvent *event)
+{
+    // the image keeps its zoom while the label is placed
+    if (swallowGesture(event) || swallowShortcut(event))
+        return true;
+
+    if (event->type() == QEvent::KeyPress) {
+        emit keyTyped(static_cast<QKeyEvent *>(event)); // typing goes on in the text field
+        event->accept();
+        return true;
+    }
+    if (event->type() == QEvent::KeyRelease) {
+        event->accept();
+        return true;
+    }
+
+    switch (event->type()) {
+    case QEvent::TouchBegin:
+    case QEvent::TouchUpdate: {
+        auto *te = static_cast<QTouchEvent *>(event);
+
+        QVector<QPointF> pts;
+        for (const QEventPoint &pt : te->points()) {
+            if (pt.state() != QEventPoint::Released)
+                pts << pt.position();
+        }
+
+        if (pts.size() == 1) {
+            if (mTouchPoints == 1)
+                mCenter += pts[0] - mLastPos;
+            mLastPos = pts[0];
+        } else if (pts.size() >= 2) {
+            const QLineF l(pts[0], pts[1]);
+            const QPointF mid = l.center();
+            const qreal dist = qMax(1.0, l.length());
+            const qreal angle = qRadiansToDegrees(qAtan2(l.dy(), l.dx()));
+
+            if (mTouchPoints >= 2) {
+                mCenter += mid - mLastPos;
+                scaleBy(dist / mLastDist);
+
+                qreal da = angle - mLastAngle;
+                if (da > 180)
+                    da -= 360;
+                else if (da < -180)
+                    da += 360;
+                mRotation += da;
+            }
+            mLastPos = mid;
+            mLastDist = dist;
+            mLastAngle = angle;
+        }
+        mTouchPoints = pts.size();
+
+        // keep it reachable
+        mCenter.setX(qBound(0.0, mCenter.x(), qreal(width())));
+        mCenter.setY(qBound(0.0, mCenter.y(), qreal(height())));
+
+        update();
+        event->accept();
+        return true;
+    }
+    case QEvent::TouchEnd:
+    case QEvent::TouchCancel:
+        mTouchPoints = 0;
+        event->accept();
+        return true;
+    default:
+        break;
+    }
+
+    return QWidget::event(event);
+}
+
+// mouse: drag moves, the wheel scales, shift + wheel rotates
+void DkMobileTextOverlay::mousePressEvent(QMouseEvent *event)
+{
+    mLastMouse = event->position();
+    event->accept();
+}
+
+void DkMobileTextOverlay::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    // not a zoom of the image
+    mLastMouse = event->position();
+    event->accept();
+}
+
+void DkMobileTextOverlay::mouseMoveEvent(QMouseEvent *event)
+{
+    if (!(event->buttons() & Qt::LeftButton))
+        return;
+
+    mCenter += event->position() - mLastMouse;
+    mLastMouse = event->position();
+    update();
+}
+
+void DkMobileTextOverlay::wheelEvent(QWheelEvent *event)
+{
+    const qreal steps = (event->angleDelta().y() + event->angleDelta().x()) / 120.0;
+
+    if (event->modifiers() & Qt::ShiftModifier)
+        mRotation += steps * 5.0;
+    else
+        scaleBy(qPow(1.1, steps));
+
+    update();
+    event->accept();
 }
 
 // DkMobileSlider --------------------------------------------------------------------
@@ -383,6 +748,8 @@ DkMobileUi::DkMobileUi(DkNoMacs *window)
 
     createBar();
     createCropBar();
+    createDrawBar();
+    createTextBar();
 
     mPanel = new DkMobileEditPanel(mCentral);
     mPanel->setStyleSheet(mobileStyleSheet);
@@ -563,6 +930,223 @@ void DkMobileUi::createCropBar()
     });
 }
 
+void DkMobileUi::createDrawBar()
+{
+    mDrawOverlay = new DkMobileDrawOverlay(mViewport);
+
+    mDrawBar = new QFrame(mCentral);
+    mDrawBar->setObjectName("DkMobileCropBar"); // same look
+    mDrawBar->setStyleSheet(mobileStyleSheet);
+    mDrawBar->setCursor(Qt::ArrowCursor);
+    mDrawBar->hide();
+
+    auto *layout = new QHBoxLayout(mDrawBar);
+    layout->setContentsMargins(2, 4, 2, 4);
+    layout->setSpacing(0);
+
+    QToolButton *cancel = addBarButton(layout, "close", tr("Cancel"));
+    cancel->setIconSize(QSize(22, 22));
+    connect(cancel, &QToolButton::clicked, this, [this] {
+        finishDraw(false);
+    });
+
+    mDrawUndoButton = addBarButton(layout, "edit-undo", tr("Remove Last Stroke"));
+    mDrawUndoButton->setEnabled(false);
+    connect(mDrawUndoButton, &QToolButton::clicked, mDrawOverlay, &DkMobileDrawOverlay::undoStroke);
+    connect(mDrawOverlay, &DkMobileDrawOverlay::strokesChanged, this, [this] {
+        mDrawUndoButton->setEnabled(!mDrawOverlay->isEmpty());
+    });
+
+    QToolButton *apply = addBarButton(layout, "check", tr("Apply"));
+    apply->setIcon(barIcon("check", QColor(0, 204, 255)));
+    connect(apply, &QToolButton::clicked, this, [this] {
+        finishDraw(true);
+    });
+}
+
+void DkMobileUi::startDraw()
+{
+    if (mDrawActive || mCropActive || mViewport->getImage().isNull())
+        return;
+
+    closeTool(true);
+
+    mDrawOverlay->clear();
+    mDrawOverlay->setGeometry(mViewport->rect());
+    mDrawOverlay->show();
+    mDrawOverlay->raise();
+    mDrawOverlay->setFocus(); // keys end here, not in the shortcuts of the window
+    mDrawActive = true;
+    updateChrome();
+}
+
+void DkMobileUi::finishDraw(bool apply)
+{
+    if (!mDrawActive)
+        return;
+
+    QSharedPointer<DkImageContainerT> imgC = mCentral->getCurrentImage();
+
+    if (apply && !mDrawOverlay->isEmpty() && imgC) {
+        QImage img = mViewport->getImage();
+
+        // QPainter does not paint on indexed images, gray ones would lose the color
+        if (img.format() != QImage::Format_RGB32 && img.format() != QImage::Format_ARGB32
+            && img.format() != QImage::Format_ARGB32_Premultiplied)
+            img = img.convertToFormat(img.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+
+        // screen -> image: the view cannot change while the overlay is shown
+        const QPointF o = mViewport->mapToImagePixel(QPointF(0, 0));
+        const QPointF x = mViewport->mapToImagePixel(QPointF(100, 0));
+        const qreal scale = QLineF(o, x).length() / 100.0;
+
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(DkMobileDrawOverlay::color(),
+                      qMax(1.0, DkMobileDrawOverlay::penWidth() * scale),
+                      Qt::SolidLine,
+                      Qt::RoundCap,
+                      Qt::RoundJoin));
+
+        for (const QPolygonF &s : mDrawOverlay->strokes()) {
+            QPolygonF mapped;
+            for (const QPointF &pt : s)
+                mapped << mViewport->mapToImagePixel(pt);
+
+            if (mapped.size() == 1)
+                p.drawPoint(mapped.first());
+            else
+                p.drawPolyline(mapped);
+        }
+        p.end();
+
+        imgC->setImage(img, tr("Draw"));
+        mViewport->setEditedImage(imgC);
+    }
+
+    mDrawOverlay->hide();
+    mDrawOverlay->clear();
+    mDrawActive = false;
+    updateChrome();
+}
+
+void DkMobileUi::createTextBar()
+{
+    mTextOverlay = new DkMobileTextOverlay(mViewport);
+
+    // the text is typed at the top: an on-screen keyboard covers the lower half
+    mTextEdit = new QLineEdit(mCentral);
+    mTextEdit->setObjectName("DkMobileTextEdit");
+    mTextEdit->setPlaceholderText(tr("Type text…"));
+    mTextEdit->setStyleSheet(
+        "QLineEdit#DkMobileTextEdit {background-color: rgba(40, 40, 40, 209); color: #ffffff; border: none;"
+        "border-bottom: 2px solid #00ccff; padding: 6px 12px; font-size: 18px;}");
+    mTextEdit->hide();
+    connect(mTextEdit, &QLineEdit::textChanged, mTextOverlay, &DkMobileTextOverlay::setText);
+    connect(mTextOverlay, &DkMobileTextOverlay::keyTyped, this, [this](QKeyEvent *event) {
+        if (event->key() == Qt::Key_Escape) {
+            finishText(false);
+            return;
+        }
+        mTextEdit->setFocus();
+        QCoreApplication::sendEvent(mTextEdit, event);
+    });
+    connect(mTextEdit, &QLineEdit::returnPressed, this, [this] {
+        // done typing: hides the on-screen keyboard, the label can be placed
+        mTextOverlay->setFocus();
+    });
+
+    mTextBar = new QFrame(mCentral);
+    mTextBar->setObjectName("DkMobileCropBar"); // same look
+    mTextBar->setStyleSheet(mobileStyleSheet);
+    mTextBar->setCursor(Qt::ArrowCursor);
+    mTextBar->hide();
+
+    auto *layout = new QHBoxLayout(mTextBar);
+    layout->setContentsMargins(2, 4, 2, 4);
+    layout->setSpacing(0);
+
+    QToolButton *cancel = addBarButton(layout, "close", tr("Cancel"));
+    cancel->setIconSize(QSize(22, 22));
+    connect(cancel, &QToolButton::clicked, this, [this] {
+        finishText(false);
+    });
+
+    // opacity of the black box behind the text
+    mTextOpacity = new QSlider(Qt::Horizontal, mTextBar);
+    mTextOpacity->setRange(0, 100);
+    mTextOpacity->setValue(100);
+    mTextOpacity->setPageStep(10);
+    mTextOpacity->setFocusPolicy(Qt::NoFocus);
+    mTextOpacity->setToolTip(tr("Background Opacity"));
+    layout->addWidget(mTextOpacity, 3);
+    connect(mTextOpacity, &QSlider::valueChanged, this, [this](int val) {
+        mTextOverlay->setBackgroundOpacity(val / 100.0);
+    });
+
+    QToolButton *apply = addBarButton(layout, "check", tr("Apply"));
+    apply->setIcon(barIcon("check", QColor(0, 204, 255)));
+    connect(apply, &QToolButton::clicked, this, [this] {
+        finishText(true);
+    });
+}
+
+void DkMobileUi::startText()
+{
+    if (mTextActive || mDrawActive || mCropActive || mViewport->getImage().isNull())
+        return;
+
+    closeTool(true);
+
+    mTextOverlay->setGeometry(mViewport->rect());
+    mTextOverlay->reset();
+    mTextOverlay->show();
+    mTextOverlay->raise();
+    mTextEdit->clear();
+    mTextOverlay->setBackgroundOpacity(mTextOpacity->value() / 100.0); // keeps the last choice
+    mTextActive = true;
+    updateChrome();
+    mTextEdit->setFocus();
+}
+
+void DkMobileUi::finishText(bool apply)
+{
+    if (!mTextActive)
+        return;
+
+    QSharedPointer<DkImageContainerT> imgC = mCentral->getCurrentImage();
+    const QString text = mTextOverlay->text().trimmed();
+
+    if (apply && !text.isEmpty() && imgC) {
+        QImage img = mViewport->getImage();
+
+        if (img.format() != QImage::Format_RGB32 && img.format() != QImage::Format_ARGB32
+            && img.format() != QImage::Format_ARGB32_Premultiplied)
+            img = img.convertToFormat(img.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+
+        // screen -> image: the view cannot change while the overlay is shown
+        const QPointF o = mViewport->mapToImagePixel(QPointF(0, 0));
+        const QPointF x = mViewport->mapToImagePixel(QPointF(100, 0));
+        const qreal scale = QLineF(o, x).length() / 100.0;
+
+        QPainter p(&img);
+        p.translate(mViewport->mapToImagePixel(mTextOverlay->center()));
+        p.rotate(mTextOverlay->rotation());
+        p.scale(mTextOverlay->scale() * scale, mTextOverlay->scale() * scale);
+        DkMobileTextOverlay::paintLabel(p, text, mTextOverlay->backgroundOpacity());
+        p.end();
+
+        imgC->setImage(img, tr("Text"));
+        mViewport->setEditedImage(imgC);
+    }
+
+    mTextOverlay->hide();
+    mTextEdit->hide();
+    mTextEdit->clear();
+    mTextActive = false;
+    updateChrome();
+}
+
 void DkMobileUi::createMenu()
 {
     DkActionManager &am = DkActionManager::instance();
@@ -607,6 +1191,11 @@ void DkMobileUi::createMenu()
     addAction(am.action(DkActionManager::edit_undo), tr("Undo"));
     addAction(am.action(DkActionManager::edit_redo), tr("Redo"));
     mMenu->addSeparator();
+    mDrawAction = mMenu->addAction(tr("Draw"));
+    connect(mDrawAction, &QAction::triggered, this, &DkMobileUi::startDraw);
+    mTextAction = mMenu->addAction(tr("Text"));
+    connect(mTextAction, &QAction::triggered, this, &DkMobileUi::startText);
+    mMenu->addSeparator();
     addAction(am.action(DkActionManager::panel_exif), tr("Image Info"));
     addAction(am.action(DkActionManager::view_fullscreen), tr("Fullscreen"));
     addAction(am.action(DkActionManager::edit_preferences), tr("Settings"));
@@ -617,6 +1206,8 @@ void DkMobileUi::createMenu()
         const bool gallery = mTabMode == DkTabInfo::tab_thumb_preview;
         mGalleryAction->setText(gallery ? tr("Back to Image") : tr("Gallery"));
         mGalleryAction->setEnabled(!gallery || mCentral->getCurrentImage());
+        mDrawAction->setEnabled(!gallery && DkActionManager::instance().action(DkActionManager::edit_crop)->isEnabled());
+        mTextAction->setEnabled(mDrawAction->isEnabled());
     });
 
     mMenuButton = new DkMobileMenuButton(mCentral);
@@ -654,6 +1245,11 @@ void DkMobileUi::relayout()
 
     mBar->setGeometry(bar);
     mCropBar->setGeometry(bar);
+    mDrawBar->setGeometry(bar);
+    mDrawOverlay->setGeometry(mViewport->rect());
+    mTextBar->setGeometry(bar);
+    mTextOverlay->setGeometry(mViewport->rect());
+    mTextEdit->setGeometry(0, 0, r.width(), 48);
 
     const int ph = mPanel->sizeHint().height();
     mPanel->setGeometry(0, bar.top() - ph, r.width(), ph);
@@ -663,6 +1259,9 @@ void DkMobileUi::relayout()
 
     for (QWidget *w : {static_cast<QWidget *>(mBar),
                        static_cast<QWidget *>(mCropBar),
+                       static_cast<QWidget *>(mDrawBar),
+                       static_cast<QWidget *>(mTextBar),
+                       static_cast<QWidget *>(mTextEdit),
                        static_cast<QWidget *>(mPanel),
                        static_cast<QWidget *>(mMenuButton),
                        static_cast<QWidget *>(mCloseButton)})
@@ -675,14 +1274,32 @@ void DkMobileUi::updateChrome()
         || mTabMode == DkTabInfo::tab_empty;
     const bool gallery = mTabMode == DkTabInfo::tab_thumb_preview;
     const bool crop = imageView && mCropActive;
+    const bool text = imageView && mTextActive && !crop;
+    const bool draw = (imageView && mDrawActive && !crop) || text; // both replace the bar
+
+    if (mTextActive && !text) {
+        mTextActive = false;
+        mTextOverlay->hide();
+        mTextEdit->hide();
+    }
+
+    // leaving the image ends drawing
+    if (mDrawActive && (!draw || text)) {
+        mDrawActive = false;
+        mDrawOverlay->hide();
+        mDrawOverlay->clear();
+    }
 
     if (!imageView)
         mBarsHidden = false;
 
-    mBar->setVisible(imageView && !crop && !mBarsHidden);
+    mBar->setVisible(imageView && !crop && !draw && !mBarsHidden);
     mCropBar->setVisible(crop);
-    mPanel->setVisible(imageView && !crop && mTool != tool_none);
-    mMenuButton->setVisible((imageView && !crop && !mBarsHidden) || gallery);
+    mDrawBar->setVisible(draw && !text);
+    mTextBar->setVisible(text);
+    mTextEdit->setVisible(text);
+    mPanel->setVisible(imageView && !crop && !draw && mTool != tool_none);
+    mMenuButton->setVisible((imageView && !crop && !draw && !mBarsHidden) || gallery);
     mCloseButton->setVisible(!imageView && !gallery);
 
     relayout();
@@ -934,7 +1551,7 @@ void DkMobileUi::setCropRatio(int idx)
     const CropRatio &r = cropRatios[mCropRatio];
 
     mRatioButton->setText(mCropRatio == 0 ? tr("Free") : QString::fromLatin1(r.name));
-    mViewport->getController()->getCropWidget()->setFixedDiagonal(DkVector(r.w, r.h));
+    mViewport->getController()->getCropWidget()->lockAspectRatio(r.w, r.h);
 }
 
 }

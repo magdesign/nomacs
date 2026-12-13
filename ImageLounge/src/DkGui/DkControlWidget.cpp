@@ -438,6 +438,12 @@ void DkControlWidget::startSlideshow(bool start)
 
 void DkControlWidget::showOverview(bool visible)
 {
+    // no room for it on a phone
+    if (DkSettingsManager::param().app().mobileUi) {
+        mZoomWidget->activate(false, false);
+        return;
+    }
+
     bool saveSetting = visible || !mViewport->getImage().isNull();
     mZoomWidget->activate(visible, saveSetting);
 }

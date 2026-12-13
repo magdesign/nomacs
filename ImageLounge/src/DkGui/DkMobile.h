@@ -30,13 +30,18 @@
 #include <QAbstractButton>
 #include <QFrame>
 #include <QObject>
+#include <QPolygonF>
 #include <QVector>
 
 #include <functional>
 
 class QAction;
 class QBoxLayout;
+class QKeyEvent;
 class QLabel;
+class QLineEdit;
+class QPainter;
+class QWheelEvent;
 class QMenu;
 class QSlider;
 class QToolButton;
@@ -103,6 +108,87 @@ private:
     QVector<DkMobileSlider *> mSliders;
 };
 
+// free hand drawing with a finger: lies on top of the viewport and collects the strokes
+class DkMobileDrawOverlay : public QWidget
+{
+    Q_OBJECT
+
+public:
+    explicit DkMobileDrawOverlay(QWidget *parent = nullptr);
+
+    void clear();
+    void undoStroke();
+    bool isEmpty() const;
+    const QVector<QPolygonF> &strokes() const; // in widget coordinates
+
+    static QColor color();
+    static qreal penWidth(); // on the screen
+
+signals:
+    void strokesChanged();
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+    bool event(QEvent *event) override;
+
+private:
+    QVector<QPolygonF> mStrokes;
+    bool mDrawing = false;
+};
+
+// a text label on top of the viewport: one finger moves it, two fingers scale and rotate it
+class DkMobileTextOverlay : public QWidget
+{
+    Q_OBJECT
+
+public:
+    explicit DkMobileTextOverlay(QWidget *parent = nullptr);
+
+    void reset();
+    void setText(const QString &text);
+    void setBackgroundOpacity(qreal opacity); // of the black box, 0-1
+    qreal backgroundOpacity() const;
+    QString text() const;
+    QPointF center() const; // in widget coordinates
+    qreal scale() const;
+    qreal rotation() const; // degrees
+
+    // white text on a black box, centered at the origin of the painter
+    static void paintLabel(QPainter &p, const QString &text, qreal backgroundOpacity = 1.0);
+
+signals:
+    void keyTyped(QKeyEvent *event); // a key arrived here instead of the text field
+
+protected:
+    bool event(QEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+
+private:
+    void scaleBy(qreal factor);
+
+    QString mText;
+    QPointF mCenter;
+    qreal mScale = 1.0;
+    qreal mRotation = 0.0;
+    qreal mBgOpacity = 1.0;
+
+    // last touch state
+    int mTouchPoints = 0;
+    QPointF mLastPos; // one finger or the middle of two
+    qreal mLastDist = 0.0;
+    qreal mLastAngle = 0.0;
+    QPointF mLastMouse;
+};
+
 // creates the mobile widgets on top of the central widget and keeps them in place
 class DllCoreExport DkMobileUi : public QObject
 {
@@ -130,6 +216,12 @@ private:
 
     void createBar();
     void createCropBar();
+    void createDrawBar();
+    void startDraw();
+    void finishDraw(bool apply);
+    void createTextBar();
+    void startText();
+    void finishText(bool apply);
     void createMenu();
     QToolButton *addBarButton(QBoxLayout *layout, const QString &icon, const QString &tip, bool group = false);
     QToolButton *addActionButton(QBoxLayout *layout, const QString &icon, QAction *action);
@@ -160,6 +252,17 @@ private:
 
     QFrame *mBar = nullptr;
     QFrame *mCropBar = nullptr;
+    QFrame *mDrawBar = nullptr;
+    DkMobileDrawOverlay *mDrawOverlay = nullptr;
+    QToolButton *mDrawUndoButton = nullptr;
+    QAction *mDrawAction = nullptr;
+    bool mDrawActive = false;
+    QFrame *mTextBar = nullptr;
+    DkMobileTextOverlay *mTextOverlay = nullptr;
+    QLineEdit *mTextEdit = nullptr;
+    QSlider *mTextOpacity = nullptr;
+    QAction *mTextAction = nullptr;
+    bool mTextActive = false;
     QToolButton *mRatioButton = nullptr;
     QToolButton *mSaveButton = nullptr;
     QVector<QToolButton *> mToolButtons;

@@ -1534,6 +1534,60 @@ void DkEditableRect::initToImage(double margin)
     emit updateRectSignal(rect());
 }
 
+void DkEditableRect::lockAspectRatio(double w, double h)
+{
+    // mobile UI: the rectangle gets the ratio at about its current size and place,
+    // the corner handles then keep it (see updateCorner)
+    if (w <= 0 || h <= 0) {
+        mFixedDiag = DkVector(0, 0);
+        return;
+    }
+
+    mFixedDiag = DkVector((float)w, (float)h);
+
+    if (mRect.isEmpty() || !mImgRect || mImgRect->isEmpty())
+        return;
+
+    QRectF bounds = *mImgRect;
+    if (mImgTform)
+        bounds = mImgTform->inverted().mapRect(bounds);
+
+    const QRectF cur = mRect.getPoly().boundingRect();
+
+    // same area, new ratio
+    const double area = qMax(1.0, cur.width() * cur.height());
+    double nw = std::sqrt(area * w / h);
+    double nh = nw * h / w;
+
+    // not larger than the image
+    const double f = qMin(1.0, qMin(bounds.width() / nw, bounds.height() / nh));
+    nw *= f;
+    nh *= f;
+
+    QRectF r(0, 0, nw, nh);
+    r.moveCenter(cur.center());
+
+    // and inside of it
+    if (r.left() < bounds.left())
+        r.moveLeft(bounds.left());
+    if (r.right() > bounds.right())
+        r.moveRight(bounds.right());
+    if (r.top() < bounds.top())
+        r.moveTop(bounds.top());
+    if (r.bottom() > bounds.bottom())
+        r.moveBottom(bounds.bottom());
+
+    QPointF tl = r.topLeft();
+    mRtform.reset();
+    mTtform.reset();
+    mRect = DkRotatingRect();
+    mRect.setAllCorners(tl);
+    mRect.updateCorner(2, r.bottomRight(), DkVector());
+
+    update();
+    emit updateRectSignal(rect());
+}
+
 QPointF DkEditableRect::map(const QPointF &pos)
 {
     QPointF posM = pos;
@@ -1635,6 +1689,10 @@ void DkEditableRect::setPanning(bool panning)
 
 void DkEditableRect::updateCorner(int idx, const QPointF &point, Qt::KeyboardModifiers modifiers, bool changeState)
 {
+    // mobile UI with a locked ratio: the edge handles would break it
+    if (idx >= 4 && idx < 8 && mFixedDiag.x != 0 && mFixedDiag.y != 0 && DkSettingsManager::param().app().mobileUi)
+        return;
+
     if (changeState)
         mState = scaling;
 

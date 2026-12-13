@@ -473,6 +473,7 @@ public:
 
     void reset();
     void initToImage(double margin = 0.0);
+    void lockAspectRatio(double w, double h); // mobile UI, 0 = free
 
     void setWorldTransform(QTransform *worldTform)
     {
