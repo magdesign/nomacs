@@ -1,0 +1,176 @@
+/*******************************************************************************************************
+ DkMobile.h
+
+ nomacs is a fast and small image viewer with the capability of synchronizing multiple instances
+
+ Touch UI for phones (portrait screens, no keyboard): a bottom bar with the
+ most common edit functions, a menu button and slider panels for adjustments.
+
+ This file is part of nomacs.
+
+ nomacs is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ nomacs is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+ *******************************************************************************************************/
+
+#pragma once
+
+#include "nmc_config.h"
+
+#include <QAbstractButton>
+#include <QFrame>
+#include <QObject>
+#include <QVector>
+
+#include <functional>
+
+class QAction;
+class QBoxLayout;
+class QLabel;
+class QMenu;
+class QSlider;
+class QToolButton;
+
+namespace nmc
+{
+class DkNoMacs;
+class DkCentralWidget;
+class DkViewPort;
+
+// the menu button in the top left corner (a triangle, visible on bright and dark images)
+class DkMobileMenuButton : public QAbstractButton
+{
+    Q_OBJECT
+
+public:
+    explicit DkMobileMenuButton(QWidget *parent = nullptr);
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+};
+
+// one parameter of an adjustment: title, value and a slider big enough for a finger
+class DkMobileSlider : public QWidget
+{
+    Q_OBJECT
+
+public:
+    DkMobileSlider(const QString &title, int min, int max, int value, QWidget *parent = nullptr);
+
+    void setValueText(const std::function<QString(int)> &text);
+    int value() const;
+
+signals:
+    void valueChanged(int value);
+
+private:
+    void updateText();
+
+    QLabel *mValueLabel = nullptr;
+    QSlider *mSlider = nullptr;
+    std::function<QString(int)> mText;
+};
+
+// the sliders of one adjustment, shown above the bar
+class DkMobileEditPanel : public QFrame
+{
+    Q_OBJECT
+
+public:
+    explicit DkMobileEditPanel(QWidget *parent = nullptr);
+
+    void setTitle(const QString &title);
+    void clearSliders();
+    DkMobileSlider *addSlider(const QString &title, int min, int max, int value);
+
+signals:
+    void accepted();
+    void rejected();
+
+private:
+    QLabel *mTitle = nullptr;
+    QBoxLayout *mSliderLayout = nullptr;
+    QVector<DkMobileSlider *> mSliders;
+};
+
+// creates the mobile widgets on top of the central widget and keeps them in place
+class DllCoreExport DkMobileUi : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit DkMobileUi(DkNoMacs *window);
+
+    // true if the screen looks like a phone (small, upright)
+    static bool isPhoneScreen();
+
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override;
+
+private:
+    enum Tool {
+        tool_none = -1,
+        tool_adjust,
+        tool_exposure,
+        tool_sharpen,
+        tool_blur,
+
+        tool_end
+    };
+
+    void createBar();
+    void createCropBar();
+    void createMenu();
+    QToolButton *addBarButton(QBoxLayout *layout, const QString &icon, const QString &tip, bool group = false);
+    QToolButton *addActionButton(QBoxLayout *layout, const QString &icon, QAction *action);
+
+    void relayout();
+    void updateChrome();
+    void updateEnabled();
+
+    void toggleTool(int tool);
+    void openTool(int tool);
+    void closeTool(bool keepEdit);
+    QString toolName(int tool) const;
+    void resetTool(int tool);
+    QString lastEditName() const;
+
+    void showSaveMenu();
+    void nextCropRatio();
+    void setCropRatio(int idx);
+
+    DkNoMacs *mWindow = nullptr;
+    DkCentralWidget *mCentral = nullptr;
+    DkViewPort *mViewport = nullptr;
+
+    DkMobileMenuButton *mMenuButton = nullptr;
+    QToolButton *mCloseButton = nullptr;
+    QMenu *mMenu = nullptr;
+    QAction *mGalleryAction = nullptr;
+
+    QFrame *mBar = nullptr;
+    QFrame *mCropBar = nullptr;
+    QToolButton *mRatioButton = nullptr;
+    QToolButton *mSaveButton = nullptr;
+    QVector<QToolButton *> mToolButtons;
+    DkMobileEditPanel *mPanel = nullptr;
+
+    int mTabMode = -1;
+    int mTool = tool_none;
+    int mCropRatio = 0;
+    bool mBarsHidden = false;
+    bool mCropActive = false;
+    QString mToolFile; // the image the open tool works on
+};
+
+}

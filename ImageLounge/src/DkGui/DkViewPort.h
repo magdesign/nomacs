@@ -65,6 +65,10 @@ public:
     void setImageLoader(QSharedPointer<DkImageLoader> newLoader);
     DkControlWidget *getController() const;
 
+    // mobile UI
+    void discardManipulator(const QString &name);
+    void saveFileDirect(bool asCopy);
+
     // map window location (cursor position) to image pixel location, return {-1,-1} if out of bounds
     // TODO: this shadows a similar method in DkBaseViewPort, need to investigate
     // whether this should be an override later.
@@ -73,6 +77,7 @@ public:
     virtual QRegion getFramelessMask() const;
 
 signals:
+    void tappedSignal() const; // mobile UI: short tap on the image
     void sendTransformSignal(QTransform transform, QTransform imgTransform, QPointF canvasSize) const;
     void sendNewFileSignal(qint16 op, QString filename = "") const;
     void movieLoadedSignal(bool isMovie) const;
@@ -228,6 +233,8 @@ private:
     QSharedPointer<QBuffer> mMovieIo;
 
     bool mGestureStarted = false;
+    QPoint mTapPos; // mobile UI: where the finger went down
+    QTimer *mTapTimer = nullptr; // mobile UI: separates tap from double tap
     bool mDisabledBackground = false; // disables drawBackground() (frameless dialog)
 
     // Fading stuff

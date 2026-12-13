@@ -434,6 +434,11 @@ bool DkBaseViewPort::gestureEvent(QGestureEvent *event)
             zoom(scale, mapFromGlobal(pinch->centerPoint().toPoint()));
         }
 
+        // mobile UI: pinching the image small leads to the gallery
+        if (pinch->state() == Qt::GestureFinished && DkSettingsManager::param().app().mobileUi
+            && mWorldMatrix.m11() < 0.7)
+            emit pinchedSmall();
+
         qDebug() << "[Qt] pinching...";
     } else if (/*QGesture *pan = */ event->gesture(Qt::PanGesture)) {
         qDebug() << "panning...";

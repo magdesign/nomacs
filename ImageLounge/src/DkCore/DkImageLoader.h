@@ -135,6 +135,7 @@ public slots:
      * @note "Save" falls back to "Save As" if it is not supported
      */
     bool saveUserFile(const QImage &saveImg, bool silent, SaveReason reason);
+    bool saveDirect(const QImage &saveImg, bool asCopy);
     bool copyUserFile();
     /**
      * @brief Saves a file without dialog prompts, potentially overwriting, in a background thread

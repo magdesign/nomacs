@@ -79,7 +79,9 @@ DkViewPort::DkViewPort(DkThumbLoader *thumbLoader, QWidget *parent)
 
     // try loading a custom file
     mImgBg.load(QFileInfo(QApplication::applicationDirPath(), "bg.png").absoluteFilePath());
-    if (mImgBg.isNull() && DkSettingsManager::param().global().showLogoImage) {
+    // the corner logo would sit under the bar of the mobile UI
+    if (mImgBg.isNull() && DkSettingsManager::param().global().showLogoImage
+        && !DkSettingsManager::param().app().mobileUi) {
         QColor col = Qt::black;
         col.setAlpha(90);
         mImgBg = DkImage::loadIcon(":/nomacs/img/nomacs-bg.svg", col).pixmap(80).toImage();
@@ -675,6 +677,14 @@ void DkViewPort::saveFileAs(bool silent)
     }
 }
 
+void DkViewPort::saveFileDirect(bool asCopy)
+{
+    if (mLoader) {
+        mController->closePlugin(false);
+        mLoader->saveDirect(getImage(), asCopy);
+    }
+}
+
 void DkViewPort::saveFileWeb()
 {
     if (mLoader) {
@@ -748,8 +758,8 @@ void DkViewPort::applyManipulator()
     // remember the last manipulator, also initialize the dock to this manipulator
     DkSettingsManager::param().global().lastManipulatorId = mpl->action()->objectName();
 
-    // show the dock (in case it's not shown yet)
-    if (mplExt) {
+    // show the dock (in case it's not shown yet), the mobile UI has its own panel
+    if (mplExt && !DkSettingsManager::param().app().mobileUi) {
         am.action(DkActionManager::panel_edit_image)->setChecked(true);
     }
 
@@ -781,6 +791,27 @@ void DkViewPort::applyManipulator()
     mActiveManipulator = mpl;
 
     emit showProgress(true, 500);
+}
+
+void DkViewPort::discardManipulator(const QString &name)
+{
+    // drops a running computation and the edit of an extended manipulator (mobile UI: cancel)
+    if (mManipulatorWatcher.isRunning() && mActiveManipulator && mActiveManipulator->name() == name) {
+        mManipulatorWatcher.cancel();
+        emit showProgress(false);
+    }
+
+    auto mplExt = qSharedPointerDynamicCast<DkBaseManipulatorExt>(mActiveManipulator);
+    if (mplExt && mplExt->name() == name)
+        mplExt->setDirty(false);
+
+    auto imgC = imageContainer();
+    if (!imgC)
+        return;
+
+    auto l = imgC->getLoader();
+    if (!l->history()->isEmpty() && l->historyIndex() > 0 && l->lastEdit().editName() == name)
+        imgC->undo();
 }
 
 void DkViewPort::manipulatorApplied()
@@ -1233,6 +1264,8 @@ void DkViewPort::mousePressEvent(QMouseEvent *event)
     else
         mGestureStarted = false;
 
+    mTapPos = event->pos();
+
     // should be sent to QWidget?!
     DkBaseViewPort::mousePressEvent(event);
 }
@@ -1246,6 +1279,17 @@ void DkViewPort::mouseReleaseEvent(QMouseEvent *event)
 
     if (imageInside() && mGestureStarted) {
         swipeAction(sa);
+    }
+
+    // mobile UI: a short tap shows/hides the bars, wait if it becomes a double tap
+    if (DkSettingsManager::param().app().mobileUi && mGestureStarted && event->button() == Qt::LeftButton
+        && (event->pos() - mTapPos).manhattanLength() < 12) {
+        if (!mTapTimer) {
+            mTapTimer = new QTimer(this);
+            mTapTimer->setSingleShot(true);
+            connect(mTapTimer, &QTimer::timeout, this, &DkViewPort::tappedSignal);
+        }
+        mTapTimer->start(QApplication::doubleClickInterval());
     }
 
     // needed for scientific projects...
@@ -1272,6 +1316,19 @@ void DkViewPort::mouseDoubleClickEvent(QMouseEvent *event)
             loadFileFast(skip);
             return;
         }
+    }
+
+    // mobile UI: double tap zooms to 100% at the finger and back
+    if (DkSettingsManager::param().app().mobileUi && event->button() == Qt::LeftButton) {
+        if (mTapTimer)
+            mTapTimer->stop();
+        mGestureStarted = false; // the second release is not a tap
+
+        if (mWorldMatrix.m11() > 1.001)
+            zoomToFit();
+        else if (zoomLevel() < 1.0)
+            zoom(1.0 / zoomLevel(), event->pos(), true);
+        return;
     }
 
     DkBaseViewPort::mouseDoubleClickEvent(event);

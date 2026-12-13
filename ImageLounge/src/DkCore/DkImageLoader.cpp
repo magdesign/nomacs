@@ -1276,6 +1276,46 @@ bool DkImageLoader::saveUserFile(const QImage &saveImg, bool silent, SaveReason 
     return saveFile(sFile.absoluteFilePath(), lSaveImg, selectedFilter, compression, reason);
 }
 
+/**
+ * @brief Saves without file or compression dialogs (mobile UI).
+ * @param saveImg the image to save
+ * @param asCopy if true a new file is written next to the original (name_edit.ext),
+ *  otherwise the original is overwritten
+ */
+bool DkImageLoader::saveDirect(const QImage &saveImg, bool asCopy)
+{
+    if (!mCurrentImage || saveImg.isNull())
+        return false;
+
+    const DkFileInfo info = mCurrentImage->fileInfo();
+    const QStringList saveFilters = DkSettingsManager::param().app().saveFilters;
+    QString suffix = info.suffix();
+    const bool savable = DkUtils::findFilter(suffix, saveFilters) >= 0;
+
+    // formats we cannot write and files inside archives are saved as a copy
+    if (!savable || info.isFromZip() || !QFile::exists(filePath()))
+        asCopy = true;
+    if (!savable)
+        suffix = "png";
+
+    QString target = filePath();
+
+    if (asCopy) {
+        QString dirPath = info.dirPath();
+        if (info.isFromZip())
+            dirPath = QFileInfo{dirPath}.absolutePath(); // dir containing the zip
+
+        const QString base = QFileInfo(info.fileName()).completeBaseName();
+        target = dirPath + u'/' + base + "_edit." + suffix;
+        for (int idx = 2; QFile::exists(target); idx++)
+            target = dirPath + u'/' + base + "_edit-" + QString::number(idx) + u'.' + suffix;
+    } else if (!acceptOverwriteWarnings()) {
+        return false;
+    }
+
+    return saveFile(target, saveImg, QString(), -1, SaveReason::user);
+}
+
 bool DkImageLoader::saveFile(const QString &filePath,
                              const QImage &saveImg,
                              const QString &fallbackFilter,

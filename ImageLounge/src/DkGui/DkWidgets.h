@@ -472,6 +472,7 @@ public:
     ~DkEditableRect() override = default;
 
     void reset();
+    void initToImage(double margin = 0.0);
 
     void setWorldTransform(QTransform *worldTform)
     {

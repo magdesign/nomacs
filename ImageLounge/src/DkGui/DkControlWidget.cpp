@@ -214,6 +214,10 @@ void DkControlWidget::init()
     mHudLayout->setContentsMargins(0, 0, 0, 0);
     mHudLayout->setSpacing(0);
 
+    // mobile UI: keep messages and panels clear of the menu button and the bottom bar
+    if (DkSettingsManager::param().app().mobileUi)
+        mHudLayout->setContentsMargins(0, 60, 0, 88);
+
     // hudLayout->addWidget(thumbWidget, 0, 0);
 
     // add elements

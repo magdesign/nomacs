@@ -470,6 +470,10 @@ void DkNoMacs::mouseDoubleClickEvent(QMouseEvent *event)
     if (event->button() != Qt::LeftButton || (getTabWidget() && !getTabWidget()->getCurrentImage()))
         return;
 
+    // a double tap zooms in the mobile UI
+    if (DkSettingsManager::param().app().mobileUi)
+        return;
+
     if (isFullScreen())
         exitFullScreen();
     else if (DkSettingsManager::instance().param().global().doubleClickForFullscreen)
@@ -674,7 +678,7 @@ void DkNoMacs::exitFullScreen()
             showMenuBar(false);
         } else {
             showMenuBar(DkSettingsManager::param().app().showMenuBar);
-            if (DkSettingsManager::param().app().showStatusBar)
+            if (DkSettingsManager::param().app().showStatusBar && !DkSettingsManager::param().app().mobileUi)
                 DkStatusBarManager::instance().statusbar()->show();
         }
 
@@ -1598,6 +1602,11 @@ void DkNoMacs::onWindowLoaded()
     if (DkDockWidget::testDisplaySettings(DkSettingsManager::param().app().showLogDock))
         showLogDock(true);
 
+    // no desktop dialogs at startup on a phone
+    if (DkSettingsManager::param().app().mobileUi) {
+        firstTime = false;
+    }
+
     if (firstTime) {
         // here are some first time requests
         auto *wecomeDialog = new DkWelcomeDialog(this);
@@ -1610,7 +1619,8 @@ void DkNoMacs::onWindowLoaded()
         }
     }
 
-    checkForUpdate(true);
+    if (!DkSettingsManager::param().app().mobileUi)
+        checkForUpdate(true);
 
     // load settings AFTER everything is initialized
     getTabWidget()->loadSettings();
@@ -1637,7 +1647,8 @@ void DkNoMacs::keyPressEvent(QKeyEvent *event)
 
 void DkNoMacs::keyReleaseEvent(QKeyEvent *event)
 {
-    if (event->key() == Qt::Key_Alt && !mOtherKeyPressed && (mPosGrabKey - QCursor::pos()).manhattanLength() == 0)
+    if (event->key() == Qt::Key_Alt && !mOtherKeyPressed && (mPosGrabKey - QCursor::pos()).manhattanLength() == 0
+        && !DkSettingsManager::param().app().mobileUi)
         mMenu->showMenu();
 }
 
@@ -1663,6 +1674,10 @@ bool DkNoMacs::eventFilter(QObject *, QEvent *event)
 
 void DkNoMacs::showMenuBar(bool show)
 {
+    // the mobile UI has its own menu button
+    if (DkSettingsManager::param().app().mobileUi)
+        show = false;
+
     QAction *mp = DkActionManager::instance().action(DkActionManager::panel_menubar);
     mp->blockSignals(true);
     mp->setChecked(show);

@@ -42,6 +42,7 @@
 #include <QImageReader>
 #include <QMessageBox>
 #include <QObject>
+#include <QStandardPaths>
 #include <QTextStream>
 #include <QThread>
 #include <QTranslator>
@@ -49,6 +50,7 @@
 #include "DkCachedThumb.h"
 #include "DkCentralWidget.h"
 #include "DkLocalIPC.h"
+#include "DkMobile.h"
 #include "DkNoMacs.h"
 #include "DkPluginManager.h"
 #include "DkPong.h"
@@ -117,6 +119,13 @@ int main(int argc, char *argv[])
                                QObject::tr("Set the viewing mode <mode>."),
                                QObject::tr("default | frameless | pseudocolor"));
     parser.addOption(modeOpt);
+
+    QCommandLineOption mobileOpt(QStringList() << "mobile",
+                                 QObject::tr("Use the touch UI for phones (default on small screens)."));
+    parser.addOption(mobileOpt);
+
+    QCommandLineOption desktopOpt(QStringList() << "desktop", QObject::tr("Use the desktop UI on small screens."));
+    parser.addOption(desktopOpt);
 
     QCommandLineOption instanceOpt(QStringList{"i", "new-instance"}, QObject::tr("Start a new instance"));
     parser.addOption(instanceOpt);
@@ -311,6 +320,22 @@ int main(int argc, char *argv[])
         mode = nmc::DkSettings::mode_default;
     }
 
+    // touch UI for phones: command line, then NOMACS_MOBILE=0|1, then the screen size decides
+    bool mobileUi = nmc::DkMobileUi::isPhoneScreen();
+    if (qEnvironmentVariableIsSet("NOMACS_MOBILE"))
+        mobileUi = qEnvironmentVariableIntValue("NOMACS_MOBILE") != 0;
+    if (parser.isSet(mobileOpt))
+        mobileUi = true;
+    if (parser.isSet(desktopOpt))
+        mobileUi = false;
+
+    // the other modes have their own window layout
+    if (nmc::DkSettings::normalMode(mode) != nmc::DkSettings::mode_default)
+        mobileUi = false;
+
+    nmc::DkSettingsManager::param().app().mobileUi = mobileUi;
+    qInfo() << "mobile UI:" << mobileUi;
+
     // TODO: currentAppMode is obsolete now; use appMode instead
     // currentAppMode is not saved/restored by settings but must be set early
     nmc::DkSettingsManager::param().app().currentAppMode = mode;
@@ -340,6 +365,9 @@ int main(int argc, char *argv[])
     } else {
         w = new nmc::DkNoMacsIpl();
     }
+
+    if (mobileUi)
+        new nmc::DkMobileUi(w); // owned by the window
 
     if (keepSingleInstance) {
         auto &nomacsInstance = nmc::DkLocalIPC::instance();
@@ -419,6 +447,22 @@ int main(int argc, char *argv[])
 
         cw->loadUnique(QDir::fromNativeSeparators(filePath), newTab);
         newTab = true;
+
+        // the mobile UI has no tabs: the first file is shown, its folder can be swiped through
+        if (mobileUi)
+            break;
+    }
+
+    if (!loading && !restoredTabs && mobileUi) {
+        // a gallery app starts with the photos
+        QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+        const QStringList recent = nmc::DkSettingsManager::param().global().recentFolders;
+        if (!recent.isEmpty() && QFileInfo(recent.first()).isDir())
+            dir = recent.first();
+        if (!dir.isEmpty() && QFileInfo(dir).isDir()) {
+            cw->load(dir);
+            loading = true;
+        }
     }
 
     // load recent files if there is nothing to display

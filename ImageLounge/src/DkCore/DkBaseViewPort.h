@@ -111,6 +111,7 @@ public:
 signals:
     void imageUpdated() const; // triggers on zoom/pan
     void zoomLevelRangeChanged() const;
+    void pinchedSmall() const; // mobile UI: a pinch left the image clearly smaller than the view
 
 public slots:
     void moveViewInImageCoords(const QPointF &delta);

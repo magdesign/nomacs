@@ -143,6 +143,7 @@ signals:
     void imageUpdatedSignal(QSharedPointer<DkImageContainerT>) const;
     void imageHasGPSSignal(bool) const;
     void thumbViewLoadedSignal(const QString &) const;
+    void viewChangedSignal(int tabMode) const;
 
 public slots:
     void imageLoaded(QSharedPointer<DkImageContainerT> img);

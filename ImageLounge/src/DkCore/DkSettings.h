@@ -187,6 +187,7 @@ public:
         bool showRecentFiles;
         bool useLogFile;
         int appMode;
+        bool mobileUi = false; // touch UI for phones, set at startup, not saved
         int currentAppMode;
         bool privateMode;
         bool advancedSettings;

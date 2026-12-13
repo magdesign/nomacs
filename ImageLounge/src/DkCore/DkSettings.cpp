@@ -1080,7 +1080,7 @@ void DkSettings::setToDefaultSettings()
     display_p.histogramScale = 0; // DkHistogramWidget::scale_linear
     display_p.tpPattern = false;
     display_p.showNavigation = true;
-    display_p.themeName = "Light-Theme.css";
+    display_p.themeName = "Dark-Theme.css";
     display_p.stylePlugin = "Default";
     display_p.showBorder = false;
     display_p.displaySquaredThumbs = true;

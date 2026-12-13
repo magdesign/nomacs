@@ -698,8 +698,7 @@ void DkCentralWidget::addTab(QSharedPointer<DkTabInfo> tabInfo, bool background)
     if (!background)
         activateTab(tabInfo->getTabIdx());
 
-    if (mTabInfos.size() > 1)
-        mTabbar->show();
+    showTabs(true);
 
     // TODO: add a plus button
     //// Create button what must be placed in tabs row
@@ -869,7 +868,11 @@ void DkCentralWidget::saveStarted(QSharedPointer<DkImageContainerT> imgC, DkImag
                             load(filePath);
                         } break;
                         case DkSettings::ls_load_to_tab:
-                            loadToTab(filePath);
+                            // no tabs in the mobile UI
+                            if (DkSettingsManager::param().app().mobileUi)
+                                load(filePath);
+                            else
+                                loadToTab(filePath);
                             break;
                         case DkSettings::ls_do_nothing:
                         default:;
@@ -1062,7 +1065,7 @@ void DkCentralWidget::showBatch(bool show)
 
 void DkCentralWidget::showTabs(bool show)
 {
-    if (show && mTabInfos.size() > 1)
+    if (show && mTabInfos.size() > 1 && !DkSettingsManager::param().app().mobileUi)
         mTabbar->show();
     else
         mTabbar->hide();
@@ -1094,6 +1097,7 @@ void DkCentralWidget::switchWidget(QWidget *widget)
     tabInfo->setMode(mode);
     updateTab(tabInfo);
     mViewLayout->setCurrentWidget(widget);
+    emit viewChangedSignal(mode);
 }
 
 void DkCentralWidget::tryRestart(const QStringList &args)
@@ -1414,7 +1418,9 @@ void DkCentralWidget::load(const QString &path)
     if (fileInfo.isDir()) {
         loader->setCurrentDir(fileInfo);
 
-        if (DkSettingsManager::param().global().openDirShowFirstImage) {
+        // the mobile UI always shows a folder as gallery
+        if (DkSettingsManager::param().global().openDirShowFirstImage
+            && !DkSettingsManager::param().app().mobileUi) {
             showViewPort();
         } else {
             showThumbView();

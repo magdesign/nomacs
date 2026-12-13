@@ -1385,6 +1385,10 @@ DkTransformRect::DkTransformRect(int idx, DkRotatingRect *rect, QWidget *parent,
     , mParentIdx(idx)
     , mSize(12, 12)
 {
+    // a finger needs a bigger target than a mouse pointer
+    if (DkSettingsManager::param().app().mobileUi)
+        mSize = QSize(44, 44);
+
     init();
 
     resize(mSize);
@@ -1409,6 +1413,21 @@ void DkTransformRect::draw(QPainter *painter)
     QRectF whiteRect(QPointF(), QSize(7, 7));
     visibleRect.moveCenter(geometry().center());
     whiteRect.moveCenter(geometry().center());
+
+    if (DkSettingsManager::param().app().mobileUi) {
+        // round white handles
+        QRectF dot(QPointF(), QSizeF(18, 18));
+        dot.moveCenter(QRectF(geometry()).center());
+
+        painter->setWorldMatrixEnabled(false);
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(QPen(QColor(0, 0, 0, 160), 1.5));
+        painter->setBrush(QColor(255, 255, 255));
+        painter->drawEllipse(dot);
+        painter->setRenderHint(QPainter::Antialiasing, false);
+        painter->setWorldMatrixEnabled(true);
+        return;
+    }
 
     // draw the control point
     painter->setWorldMatrixEnabled(false);
@@ -1482,6 +1501,37 @@ DkEditableRect::DkEditableRect(const QRectF &rect, QWidget *parent, Qt::WindowFl
 void DkEditableRect::reset()
 {
     mRect = QRectF();
+}
+
+void DkEditableRect::initToImage(double margin)
+{
+    // starts with a rectangle on the image, so the handles only have to be dragged (mobile UI)
+    if (!mImgRect || mImgRect->isEmpty())
+        return;
+
+    const double dx = mImgRect->width() * margin;
+    const double dy = mImgRect->height() * margin;
+    const QRectF r = mImgRect->adjusted(dx, dy, -dx, -dy);
+
+    QPointF tl = r.topLeft();
+    QPointF br = r.bottomRight();
+    if (mImgTform) {
+        const QTransform inv = mImgTform->inverted();
+        tl = inv.map(tl);
+        br = inv.map(br);
+    }
+
+    mRtform.reset();
+    mTtform.reset();
+    mRect = DkRotatingRect();
+    mRect.setAllCorners(tl);
+    mRect.updateCorner(2, br, DkVector());
+
+    for (auto *cp : std::as_const(mCtrlPoints))
+        cp->show();
+
+    update();
+    emit updateRectSignal(rect());
 }
 
 QPointF DkEditableRect::map(const QPointF &pos)
@@ -1747,6 +1797,9 @@ void DkEditableRect::mousePressEvent(QMouseEvent *event)
         setAngle(0);
     } else if (mRect.getPoly().containsPoint(mPosGrab, Qt::OddEvenFill)) {
         mState = moving;
+    } else if (DkSettingsManager::param().app().mobileUi) {
+        // a finger next to the rectangle would turn it by accident
+        mState = do_nothing;
     } else {
         mState = rotating;
     }
@@ -2023,6 +2076,10 @@ void DkCropWidget::createToolbar()
 
 void DkCropWidget::mouseDoubleClickEvent(QMouseEvent *ev)
 {
+    // two quick touches on a handle must not crop, the mobile UI has a button for it
+    if (DkSettingsManager::param().app().mobileUi)
+        return;
+
     crop();
     QWidget::mouseDoubleClickEvent(ev);
 }
@@ -2065,6 +2122,9 @@ void DkCropWidget::setVisible(bool visible)
         createToolbar();
 
     DkToolBarManager::inst().showToolBar(cropToolbar, visible);
+
+    if (visible && DkSettingsManager::param().app().mobileUi)
+        initToImage(0.1);
 }
 
 // Image histogram  -------------------------------------------------------------------

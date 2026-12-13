@@ -103,6 +103,12 @@ void DkStatusBarManager::setMessage(const QString &msg, DkStatusBar::StatusLabel
 
 void DkStatusBarManager::show(bool show, bool permanent)
 {
+    // the mobile UI has no status bar
+    if (DkSettingsManager::param().app().mobileUi) {
+        statusbar()->hide();
+        return;
+    }
+
     if (statusbar()->isVisible() == show)
         return;
 

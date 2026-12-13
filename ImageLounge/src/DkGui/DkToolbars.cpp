@@ -1232,6 +1232,10 @@ void DkToolBarManager::createDefaultToolBar()
 
 void DkToolBarManager::show(bool show)
 {
+    // the mobile UI has its own bar, desktop toolbars stay hidden
+    if (DkSettingsManager::param().app().mobileUi)
+        return;
+
     showDefaultToolBar(show);
     showMovieToolBar(show);
     showToolBarsTemporarily(show);
@@ -1239,6 +1243,10 @@ void DkToolBarManager::show(bool show)
 
 void DkToolBarManager::restore()
 {
+    // the mobile UI has its own bar, desktop toolbars stay hidden
+    if (DkSettingsManager::param().app().mobileUi)
+        return;
+
     if (DkSettingsManager::param().app().hideAllPanels) {
         return;
     }
@@ -1255,6 +1263,12 @@ void DkToolBarManager::showToolBar(QToolBar *toolbar, bool show)
 {
     if (!toolbar)
         return;
+
+    // the mobile UI has its own bar, desktop toolbars stay hidden
+    if (DkSettingsManager::param().app().mobileUi) {
+        toolbar->hide();
+        return;
+    }
 
     showToolBarsTemporarily(!show);
     auto *nomacs = dynamic_cast<QMainWindow *>(DkUtils::getMainWindow());
@@ -1297,6 +1311,10 @@ void DkToolBarManager::showToolBarsTemporarily(bool show)
 
 void DkToolBarManager::showDefaultToolBar(bool show)
 {
+    // the mobile UI has its own bar, desktop toolbars stay hidden
+    if (DkSettingsManager::param().app().mobileUi)
+        return;
+
     if (!show && !mToolBar)
         return;
 
@@ -1315,6 +1333,10 @@ void DkToolBarManager::showDefaultToolBar(bool show)
 
 void DkToolBarManager::showMovieToolBar(bool show)
 {
+    // the mobile UI has its own bar, desktop toolbars stay hidden
+    if (DkSettingsManager::param().app().mobileUi)
+        return;
+
     auto *nomacs = dynamic_cast<QMainWindow *>(DkUtils::getMainWindow());
     Q_ASSERT(nomacs);
 

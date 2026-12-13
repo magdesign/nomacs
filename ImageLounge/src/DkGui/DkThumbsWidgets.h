@@ -48,6 +48,7 @@ class QMimeData;
 class QToolBar;
 class QLineEdit;
 class QPushButton;
+class QLabel;
 
 namespace nmc
 {
@@ -394,6 +395,7 @@ protected:
     QMenu *mContextMenu = nullptr;
     QToolBar *mToolbar = nullptr;
     QLineEdit *mFilterEdit = nullptr;
+    QLabel *mMobileTitle = nullptr; // mobile UI: folder name
     QAction *mAction = nullptr;
     qreal mPrevDevicePixelRatio = 1.0;
     bool mActive{};

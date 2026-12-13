@@ -106,6 +106,14 @@ void DkPreferenceWidget::createLayout()
     scrollAreaTabs->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
     scrollAreaTabs->setWidget(tabs);
 
+    if (DkSettingsManager::param().app().mobileUi) {
+        // mobile UI: a narrow strip of icons, the names do not fit on a phone
+        scrollAreaTabs->setStyleSheet("QScrollArea#DkPreferenceTabsScroller {min-width: 56px; max-width: 56px;}");
+        scrollAreaTabs->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scrollAreaTabs->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        mTabLayout->setContentsMargins(0, 68, 0, 0); // below the menu button
+    }
+
     auto *sL = new QHBoxLayout(this);
     sL->setContentsMargins(0, 0, 0, 0); // use 1 to get the border
     sL->setSpacing(0);
@@ -120,6 +128,13 @@ void DkPreferenceWidget::addTabWidget(DkPreferenceTabWidget *tabWidget)
     mCentralLayout->addWidget(tabWidget);
 
     auto *tabEntry = new DkTabEntryWidget(tabWidget->icon(), tabWidget->name(), this);
+    if (DkSettingsManager::param().app().mobileUi) {
+        // icon only
+        tabEntry->setText(QString());
+        tabEntry->setToolTip(tabWidget->name());
+        tabEntry->setStyleSheet(
+            "QPushButton#DkTabEntryWidget {padding: 14px 0px; text-align: center; icon-size: 26px; min-width: 52px;}");
+    }
     mTabLayout->insertWidget(mTabLayout->count() - 2, tabEntry); // -2 -> insert before stretch
     connect(tabEntry, &DkTabEntryWidget::clicked, this, &DkPreferenceWidget::changeTab);
     connect(tabWidget, &DkPreferenceTabWidget::restartSignal, this, &DkPreferenceWidget::restartSignal);
@@ -205,6 +220,21 @@ void DkPreferenceTabWidget::setWidget(QWidget *w)
 {
     mCentralScroller->setWidget(w);
     w->setObjectName("DkPreferenceWidget");
+
+    if (DkSettingsManager::param().app().mobileUi) {
+        // mobile UI: one column that fits the width of a phone
+        if (auto *box = qobject_cast<QBoxLayout *>(w->layout())) {
+            if (box->direction() == QBoxLayout::LeftToRight || box->direction() == QBoxLayout::RightToLeft)
+                box->setDirection(QBoxLayout::TopToBottom);
+            box->setContentsMargins(8, 4, 8, 90); // the last entries stay clear of the screen edge
+        }
+        const auto children = w->findChildren<QWidget *>();
+        for (QWidget *c : children)
+            c->setMinimumWidth(0);
+        // an explicit minimum: the scroll area then keeps the page as wide as the screen
+        // instead of as wide as its widest row
+        w->setMinimumWidth(1);
+    }
 }
 
 void DkPreferenceTabWidget::setInfoMessage(const QString &msg)

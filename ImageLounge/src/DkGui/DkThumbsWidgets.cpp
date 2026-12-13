@@ -45,6 +45,7 @@
 #include <QDrag>
 #include <QGraphicsSceneMouseEvent>
 #include <QInputDialog>
+#include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
 #include <QMenu>
@@ -55,6 +56,7 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QScroller>
 #include <QStringBuilder>
 #include <QStyleOptionGraphicsItem>
 #include <QTimer>
@@ -1278,8 +1280,18 @@ void DkThumbScene::updateLayout()
 
     QSize pSize = view->viewport()->size();
 
-    int psz = qRound(DkSettingsManager::param().display().thumbPreviewSize / view->devicePixelRatio());
     mXOffset = 2; // qCeil(psz*0.1f);
+
+    if (DkSettingsManager::param().app().mobileUi && pSize.width() > 0) {
+        // mobile UI: the thumbs fill the width, three in a row on an upright phone
+        const int cols = qMax(3, pSize.width() / 150);
+        const int fit = (pSize.width() - mXOffset * (cols + 1)) / cols;
+        const int fitPx = qRound(fit * view->devicePixelRatio());
+        if (fit > 16)
+            DkSettingsManager::param().display().thumbPreviewSize = fitPx;
+    }
+
+    int psz = qRound(DkSettingsManager::param().display().thumbPreviewSize / view->devicePixelRatio());
     mNumCols = qMax(qFloor(((float)pSize.width() - mXOffset) / (psz + mXOffset)), 1);
     mNumCols = qMin(mThumbs.size(), mNumCols);
     mNumRows = qCeil((float)mThumbs.size() / mNumCols);
@@ -2100,6 +2112,16 @@ DkThumbsView::DkThumbsView(DkThumbScene *scene, QWidget *parent /* = 0 */)
     setResizeAnchor(QGraphicsView::AnchorUnderMouse);
     setAcceptDrops(true);
 
+    if (DkSettingsManager::param().app().mobileUi) {
+        // mobile UI: flick to scroll, the scroll bar is too thin for a finger
+        // touch arrives as left mouse button here, we do not accept touch events
+        QScroller::grabGesture(viewport(), QScroller::LeftMouseButtonGesture);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        // a few images start at the top instead of floating in the middle
+        setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    }
+
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [&] {
         DkThumbScene *sc = thumbsScene();
         if (sc) { // valueChanged() may fire when scene is destructed
@@ -2180,7 +2202,17 @@ void DkThumbsView::mouseReleaseEvent(QMouseEvent *event)
         DkThumbLabel *itemClicked = static_cast<DkThumbLabel *>(sc->itemAt(mapToScene(event->pos()), QTransform()));
 
         // If no item do nothing; this prevents misclick from clearing the selection
-        if (itemClicked) {
+        if (itemClicked && DkSettingsManager::param().app().mobileUi) {
+            // mobile UI: a tap opens the image
+            const int dist = (event->pos() - mMouseDownPos).manhattanLength();
+            if (dist <= QApplication::startDragDistance() * 2) {
+                // queued: loading changes the directory and may delete the item
+                const QString filePath = itemClicked->filePath();
+                QTimer::singleShot(0, sc, [sc, filePath] {
+                    emit sc->loadFileSignal(filePath, false);
+                });
+            }
+        } else if (itemClicked) {
             sc->thumbClicked(itemClicked, event);
         }
     }
@@ -2203,6 +2235,12 @@ void DkThumbsView::mouseDoubleClickEvent(QMouseEvent *event)
 
 void DkThumbsView::mouseMoveEvent(QMouseEvent *event)
 {
+    // mobile UI: moving the finger scrolls, no drag and drop
+    if (DkSettingsManager::param().app().mobileUi) {
+        QGraphicsView::mouseMoveEvent(event);
+        return;
+    }
+
     if (event->buttons() == Qt::LeftButton) {
         DkThumbScene *sc = thumbsScene();
         int dist = qRound(QPointF(event->pos() - mMouseDownPos).manhattanLength());
@@ -2340,6 +2378,18 @@ DkThumbScrollWidget::DkThumbScrollWidget(DkThumbLoader *thumbLoader,
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     layout->addWidget(mToolbar);
+
+    if (DkSettingsManager::param().app().mobileUi) {
+        // mobile UI: a title with the folder name instead of the toolbar, the menu button sits left of it
+        mToolbar->hide();
+        mMobileTitle = new QLabel(this);
+        mMobileTitle->setObjectName("DkMobileGalleryTitle");
+        mMobileTitle->setFixedHeight(64);
+        mMobileTitle->setIndent(68);
+        mMobileTitle->setStyleSheet("QLabel#DkMobileGalleryTitle {font-size: 19px; font-weight: bold;}");
+        layout->addWidget(mMobileTitle);
+    }
+
     layout->addWidget(mView);
     setLayout(layout);
 
@@ -2468,6 +2518,16 @@ void DkThumbScrollWidget::onLoadFileTriggered()
 
 void DkThumbScrollWidget::updateThumbs(QVector<QSharedPointer<DkImageContainerT>> thumbs)
 {
+    if (mMobileTitle) {
+        // mobile UI: name of the folder and number of images
+        QString title;
+        if (!thumbs.isEmpty() && thumbs.first()) {
+            title = QFileInfo(QFileInfo(thumbs.first()->filePath()).absolutePath()).fileName();
+            title += QString("  (%1)").arg(thumbs.size());
+        }
+        mMobileTitle->setText(title);
+    }
+
     mThumbsScene->updateThumbs(thumbs);
 }
 
