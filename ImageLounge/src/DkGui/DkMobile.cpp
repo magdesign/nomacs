@@ -1251,7 +1251,9 @@ void DkMobileUi::createMenu()
     connect(mTextAction, &QAction::triggered, this, &DkMobileUi::startText);
     mMenu->addSeparator();
     addAction(am.action(DkActionManager::panel_exif), tr("Image Info"));
-    QAction *fullscreen = addAction(am.action(DkActionManager::view_fullscreen), tr("Fullscreen"));
+    // our own entry: the desktop action is disabled in the gallery, fullscreen has to work there too
+    QAction *fullscreen = mMenu->addAction(tr("Fullscreen"));
+    connect(fullscreen, &QAction::triggered, mWindow, &DkNoMacs::toggleFullScreen);
     connect(mMenu, &QMenu::aboutToShow, fullscreen, [this, fullscreen] {
         fullscreen->setText(mWindow->isFullScreen() ? tr("Exit Fullscreen") : tr("Fullscreen"));
     });

@@ -1995,7 +1995,7 @@ void DkThumbScene::deleteSelected()
 
     DkMessageBox msgBox(QMessageBox::Question,
                         tr("Delete File"),
-                        tr("Shall I move %1 file(s) to trash?").arg(numFiles),
+                        tr("Do you want to permanently delete %1 file(s)?").arg(numFiles),
                         (QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel),
                         DkUtils::getMainWindow());
 

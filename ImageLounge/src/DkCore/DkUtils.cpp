@@ -1130,35 +1130,20 @@ QStringList DkUtils::filterStringList(const QString &query, const QStringList &l
 
 bool DkUtils::moveToTrash(const QStringList &files)
 {
-    bool yesToAll = false;
+    // no trash: the callers ask, then the files are really deleted
     for (auto &filePath : files) {
-        bool ok = false;
         QFileInfo fileInfo(filePath);
 
-        // resolve the path, works around qt bug. See nomacs#1627
-        QFile file(fileInfo.canonicalFilePath());
-
-        // delete links first; exists() will fail on a broken symlink
-        if (fileInfo.isSymLink()) {
-            qInfo() << "[moveToTrash] deleting symlink" << filePath;
-            ok = file.remove();
-        } else if (!fileInfo.exists()) {
+        if (!fileInfo.isSymLink() && !fileInfo.exists()) {
             qWarning() << "[moveToTrash] cannot delete a non-existing file:" << filePath;
             continue;
-        } else if (yesToAll) {
-            qWarning() << "[moveToTrash] deleting without confirmation:" << filePath;
-            ok = true;
-        } else {
-            qInfo() << "[moveToTrash] moving:" << filePath;
-            ok = file.moveToTrash();
-            if (ok) {
-                qInfo() << "[moveToTrash] moved to:" << file.fileName();
-            }
         }
 
-        if (!ok) {
+        // a symlink is removed itself, its target stays
+        QFile file(fileInfo.absoluteFilePath());
+        if (!file.remove()) {
             // clang-format off
-            qWarning().nospace() << "[moveToTrash] error:" << file.errorString()
+            qWarning().nospace() << "[moveToTrash] delete error:" << file.errorString()
                             << "\n\terror:" << file.error()
                             << "\n\tisFile:" << fileInfo.isFile()
                             << "\n\tfile permissions:" << file.permissions()
@@ -1166,65 +1151,9 @@ bool DkUtils::moveToTrash(const QStringList &files)
                             << "\n\towner:" << fileInfo.owner()
                             << "\n\tgroup:" << fileInfo.group();
             // clang-format on
+            return false;
         }
-
-        if (!ok || yesToAll) {
-            int result = 0;
-            if (yesToAll) {
-                result = QMessageBox::YesToAll;
-            } else {
-                // This is mostly going to show up on Windows, format dialog similar to Explorer.
-                // Warning is standard HIG practice for destructive actions
-                QMessageBox msgBox( //
-                    QMessageBox::Warning,
-                    QObject::tr("Delete File Permanently?"),
-                    QObject::tr("I could not move this file to the trash.\n"
-                                "Would you like to permanently delete this file?\n\n"
-                                "%1\n"
-                                "Size: %2\n"
-                                "Date modified: %3\n\n"
-                                "This action cannot be undone.\n")
-                        .arg(fileInfo.fileName())
-                        .arg(DkUtils::readableByte(fileInfo.size()))
-                        .arg(fileInfo.lastModified().toString()),
-                    QMessageBox::NoButton,
-                    DkUtils::getMainWindow());
-
-                // Don't use the plain "Yes" or "Yes to All" since this is destructive
-                QPushButton *deleteButton = msgBox.addButton(QObject::tr("&Delete"), QMessageBox::DestructiveRole);
-                QPushButton *deleteAllButton = nullptr;
-                if (files.count() > 1)
-                    deleteAllButton = msgBox.addButton(QObject::tr("Delete &All"), QMessageBox::DestructiveRole);
-
-                msgBox.addButton(QMessageBox::Cancel);
-                msgBox.setDefaultButton(QMessageBox::Cancel);
-
-                result = msgBox.exec();
-                QAbstractButton *clicked = msgBox.clickedButton();
-                if (clicked) {
-                    if (clicked == deleteButton)
-                        result = QMessageBox::Yes;
-                    if (clicked == deleteAllButton)
-                        result = QMessageBox::YesToAll;
-                }
-            }
-
-            switch (result) {
-            case QMessageBox::YesToAll:
-                yesToAll = true;
-                [[fallthrough]];
-            case QMessageBox::Yes:
-                ok = file.remove();
-                if (!ok) {
-                    qWarning() << "[moveToTrash] delete error:" << file.errorString();
-                    return false;
-                }
-                qInfo() << "[moveToTrash] deleted " << file.fileName();
-                break;
-            default:
-                return false;
-            }
-        }
+        qInfo() << "[moveToTrash] deleted" << filePath;
     }
 
     return true;
