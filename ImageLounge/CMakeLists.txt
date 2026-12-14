@@ -43,6 +43,7 @@ include("cmake/Utils.cmake")
 
 # different compile options
 option(ENABLE_OPENCV "Compile with Opencv (needed for RAW and TIFF)" ON)
+option(ENABLE_ONNXRUNTIME "Compile the object eraser of the mobile UI if ONNX Runtime is found" ON)
 option(ENABLE_RAW "Compile with raw images support (libraw)" ON)
 option(ENABLE_TIFF "Compile with multi-layer tiff" ON)
 option(ENABLE_QT_DEBUG "Disable Qt Debug Messages" ON)

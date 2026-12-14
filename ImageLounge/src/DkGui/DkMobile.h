@@ -28,6 +28,8 @@
 #include "nmc_config.h"
 
 #include <QAbstractButton>
+#include <QColor>
+#include <QElapsedTimer>
 #include <QFrame>
 #include <QObject>
 #include <QPolygonF>
@@ -42,6 +44,8 @@ class QKeyEvent;
 class QLabel;
 class QLineEdit;
 class QPainter;
+class QProgressBar;
+class QTimer;
 class QWheelEvent;
 class QMenu;
 class QSlider;
@@ -125,6 +129,13 @@ public:
     static QColor color();
     static qreal penWidth(); // on the screen
 
+    // another pen than the one of the Draw tool
+    void setBrush(const QColor &color, qreal width);
+    qreal brushWidth() const;
+
+    // a locked overlay shows its strokes but takes no new ones
+    void setLocked(bool locked);
+
 signals:
     void strokesChanged();
 
@@ -140,6 +151,9 @@ protected:
 private:
     QVector<QPolygonF> mStrokes;
     bool mDrawing = false;
+    bool mLocked = false;
+    QColor mColor;
+    qreal mPenWidth = 0.0;
 };
 
 // a text label on top of the viewport: one finger moves it, two fingers scale and rotate it
@@ -220,7 +234,13 @@ private:
     void createCropBar();
     void createDrawBar();
     void startDraw();
+    void beginDraw();
     void finishDraw(bool apply);
+    void endDraw();
+    void startErase();
+    void runErase();
+    void eraseFinished(int job, const QImage &result, const QString &error);
+    void cancelErase();
     void createTextBar();
     void startText();
     void finishText(bool apply);
@@ -258,8 +278,26 @@ private:
     QFrame *mDrawBar = nullptr;
     DkMobileDrawOverlay *mDrawOverlay = nullptr;
     QToolButton *mDrawUndoButton = nullptr;
+    QToolButton *mDrawApplyButton = nullptr;
     QAction *mDrawAction = nullptr;
     bool mDrawActive = false;
+
+    // the eraser paints with the draw overlay, then a model fills the painted area
+    QAction *mEraseAction = nullptr;
+    QFrame *mErasePanel = nullptr;
+    QLabel *mEraseLabel = nullptr;
+    QProgressBar *mEraseProgress = nullptr;
+    QTimer *mEraseTimer = nullptr; // moves the progress bar
+    QTimer *mEraseRelease = nullptr; // frees the model some time after its last use
+    QElapsedTimer mEraseClock; // since the erase was started
+    QElapsedTimer mEraseLoadClock; // since the model started to load
+    qreal mEraseSeconds = 15.0; // expected duration of the model run, from the last one
+    qreal mEraseLoadSeconds = 24.0; // expected duration of loading the model, from the last time
+    qreal mEraseExpected = 15.0; // of the running job, with the rest of the loading
+    bool mEraseWaitedForModel = false;
+    bool mEraseMode = false;
+    bool mEraseRunning = false;
+    int mEraseJob = 0;
     QFrame *mTextBar = nullptr;
     DkMobileTextOverlay *mTextOverlay = nullptr;
     QLineEdit *mTextEdit = nullptr;

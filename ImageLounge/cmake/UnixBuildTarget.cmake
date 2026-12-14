@@ -44,6 +44,7 @@ target_link_libraries(
     ${EXIV2_LIBRARIES}
     ${LIBRAW_LIBRARIES}
     ${OpenCV_LIBS}
+    ${ONNXRUNTIME_LIBS}
     ${TIFF_LIBRARIES}
     ${QUAZIP_LIBRARIES}
     ${ZLIB_LIBRARY}

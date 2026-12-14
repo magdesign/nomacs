@@ -23,6 +23,7 @@
  *******************************************************************************************************/
 
 #include "DkMobile.h"
+#include "DkMobileErase.h"
 
 #include "DkActionManager.h"
 #include "DkBasicLoader.h"
@@ -41,6 +42,7 @@
 #include <QBoxLayout>
 #include <QDialog>
 #include <QEvent>
+#include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QGestureEvent>
 #include <QInputMethod>
@@ -53,9 +55,12 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QProgressBar>
 #include <QScreen>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QTimer>
+#include <QtConcurrentRun>
 #include <QToolButton>
 
 #include <cmath>
@@ -156,6 +161,17 @@ const char *mobileStyleSheet = R"(
     height: 26px;
     margin: -11px 0px;
     border-radius: 13px;
+}
+#DkMobileEditPanel QProgressBar {
+    background: #6e6e6e;
+    border: none;
+    border-radius: 3px;
+    max-height: 6px;
+    min-height: 6px;
+}
+#DkMobileEditPanel QProgressBar::chunk {
+    background: #00ccff;
+    border-radius: 3px;
 }
 #DkMobileCornerButton {
     background-color: rgba(40, 40, 40, 200);
@@ -292,7 +308,28 @@ DkMobileDrawOverlay::DkMobileDrawOverlay(QWidget *parent)
     setCursor(Qt::CrossCursor);
     setFocusPolicy(Qt::StrongFocus);
     grabViewGestures(this);
+    mColor = color();
+    mPenWidth = penWidth();
     hide();
+}
+
+void DkMobileDrawOverlay::setBrush(const QColor &color, qreal width)
+{
+    mColor = color;
+    mPenWidth = width;
+    update();
+}
+
+qreal DkMobileDrawOverlay::brushWidth() const
+{
+    return mPenWidth;
+}
+
+void DkMobileDrawOverlay::setLocked(bool locked)
+{
+    mLocked = locked;
+    if (locked)
+        mDrawing = false;
 }
 
 // nothing may reach the viewport while drawing: the image keeps its zoom
@@ -362,7 +399,7 @@ void DkMobileDrawOverlay::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(color(), penWidth(), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setPen(QPen(mColor, mPenWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 
     for (const QPolygonF &s : std::as_const(mStrokes)) {
         if (s.size() == 1)
@@ -374,7 +411,7 @@ void DkMobileDrawOverlay::paintEvent(QPaintEvent *)
 
 void DkMobileDrawOverlay::mousePressEvent(QMouseEvent *event)
 {
-    if (event->button() != Qt::LeftButton)
+    if (event->button() != Qt::LeftButton || mLocked)
         return;
 
     mStrokes.append(QPolygonF() << event->position());
@@ -976,20 +1013,99 @@ void DkMobileUi::createDrawBar()
         mDrawUndoButton->setEnabled(!mDrawOverlay->isEmpty());
     });
 
-    QToolButton *apply = addBarButton(layout, "check", tr("Apply"));
-    apply->setIcon(barIcon("check", QColor(0, 204, 255)));
-    connect(apply, &QToolButton::clicked, this, [this] {
+    mDrawApplyButton = addBarButton(layout, "check", tr("Apply"));
+    mDrawApplyButton->setIcon(barIcon("check", QColor(0, 204, 255)));
+    connect(mDrawApplyButton, &QToolButton::clicked, this, [this] {
         finishDraw(true);
+    });
+
+    // the progress of the eraser, shown above the bar while the model works
+    mErasePanel = new QFrame(mCentral);
+    mErasePanel->setObjectName("DkMobileEditPanel"); // same look
+    mErasePanel->setStyleSheet(mobileStyleSheet);
+    mErasePanel->setCursor(Qt::ArrowCursor);
+    mErasePanel->hide();
+
+    mEraseLabel = new QLabel(mErasePanel);
+    mEraseProgress = new QProgressBar(mErasePanel);
+    mEraseProgress->setRange(0, 1000);
+    mEraseProgress->setTextVisible(false);
+
+    auto *eraseLayout = new QVBoxLayout(mErasePanel);
+    eraseLayout->setContentsMargins(18, 10, 18, 14);
+    eraseLayout->setSpacing(8);
+    eraseLayout->addWidget(mEraseLabel);
+    eraseLayout->addWidget(mEraseProgress);
+
+    // the model reports no progress: the bar follows the clock and the duration of the last run
+    mEraseTimer = new QTimer(this);
+    mEraseTimer->setInterval(200);
+    connect(mEraseTimer, &QTimer::timeout, this, [this] {
+        const qreal sec = mEraseClock.elapsed() / 1000.0;
+        mEraseProgress->setValue(qMin(970, qRound(1000.0 * sec / mEraseExpected)));
+        mEraseLabel->setText((DkMobileEraser::isLoaded() ? tr("Erasing… %1 s") : tr("Loading the model… %1 s")).arg(qRound(sec)));
+    });
+
+    mEraseRelease = new QTimer(this);
+    mEraseRelease->setSingleShot(true);
+    mEraseRelease->setInterval(600000); // loading it again takes long
+    connect(mEraseRelease, &QTimer::timeout, this, [] {
+        DkMobileEraser::releaseModel();
     });
 }
 
 void DkMobileUi::startDraw()
+{
+    if (mDrawActive)
+        return;
+
+    mEraseMode = false;
+    mDrawOverlay->setBrush(DkMobileDrawOverlay::color(), DkMobileDrawOverlay::penWidth());
+    beginDraw();
+}
+
+void DkMobileUi::startErase()
+{
+    if (mDrawActive || mCropActive || mViewport->getImage().isNull())
+        return;
+
+    if (DkMobileEraser::modelPath().isEmpty()) {
+        const QStringList paths = DkMobileEraser::modelSearchPaths();
+        mViewport->getController()->setInfo(tr("The erase model is not installed:\n%1").arg(paths.value(paths.size() > 1 ? 1 : 0)),
+                                            6000);
+        return;
+    }
+
+    // a wide translucent brush: the object stays visible below the paint
+    mEraseMode = true;
+    mDrawOverlay->setBrush(QColor(255, 40, 40, 115), 17.0);
+    beginDraw();
+
+    // the model loads while the user paints
+    mEraseRelease->stop();
+    if (!DkMobileEraser::isLoaded()) {
+        mEraseLoadClock.start();
+        auto *watcher = new QFutureWatcher<void>(this);
+        connect(watcher, &QFutureWatcher<void>::finished, this, [this, watcher] {
+            watcher->deleteLater();
+            if (DkMobileEraser::isLoaded())
+                mEraseLoadSeconds = qBound(1.0, mEraseLoadClock.elapsed() / 1000.0, 120.0);
+        });
+        watcher->setFuture(QtConcurrent::run([] {
+            DkMobileEraser::preload();
+        }));
+    }
+}
+
+void DkMobileUi::beginDraw()
 {
     if (mDrawActive || mCropActive || mViewport->getImage().isNull())
         return;
 
     closeTool(true);
 
+    mDrawOverlay->setLocked(false);
+    mDrawApplyButton->setToolTip(mEraseMode ? tr("Erase") : tr("Apply"));
     mDrawOverlay->clear();
     mDrawOverlay->setGeometry(mViewport->rect());
     mDrawOverlay->show();
@@ -1004,7 +1120,22 @@ void DkMobileUi::finishDraw(bool apply)
     if (!mDrawActive)
         return;
 
+    if (mEraseRunning) {
+        if (apply)
+            return; // already at work
+        cancelErase();
+    }
+
     QSharedPointer<DkImageContainerT> imgC = mCentral->getCurrentImage();
+
+    if (mEraseMode) {
+        if (apply && !mDrawOverlay->isEmpty() && imgC) {
+            runErase(); // ends the tool when the model is done
+            return;
+        }
+        endDraw();
+        return;
+    }
 
     if (apply && !mDrawOverlay->isEmpty() && imgC) {
         QImage img = mViewport->getImage();
@@ -1043,10 +1174,139 @@ void DkMobileUi::finishDraw(bool apply)
         mViewport->setEditedImage(imgC);
     }
 
+    endDraw();
+}
+
+void DkMobileUi::endDraw()
+{
+    if (mEraseMode && !mEraseRunning)
+        mEraseRelease->start(); // also frees a model that was loaded but not used
+
     mDrawOverlay->hide();
+    mDrawOverlay->setLocked(false);
     mDrawOverlay->clear();
     mDrawActive = false;
+    mEraseMode = false;
     updateChrome();
+}
+
+void DkMobileUi::runErase()
+{
+    QSharedPointer<DkImageContainerT> imgC = mCentral->getCurrentImage();
+    QImage img = mViewport->getImage();
+    if (!imgC || img.isNull() || mEraseRunning)
+        return;
+
+    if (img.format() != QImage::Format_RGB32 && img.format() != QImage::Format_ARGB32)
+        img = img.convertToFormat(img.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+
+    // screen -> image: the view cannot change while the overlay is shown
+    const QPointF o = mViewport->mapToImagePixel(QPointF(0, 0));
+    const QPointF x = mViewport->mapToImagePixel(QPointF(100, 0));
+    const qreal scale = QLineF(o, x).length() / 100.0;
+
+    QVector<QPolygonF> strokes;
+    QRectF box;
+    for (const QPolygonF &s : mDrawOverlay->strokes()) {
+        QPolygonF mapped;
+        for (const QPointF &pt : s)
+            mapped << mViewport->mapToImagePixel(pt);
+        strokes << mapped;
+        box = box.united(mapped.boundingRect().adjusted(-0.5, -0.5, 0.5, 0.5));
+    }
+
+    // the mask is a bit wider than the paint: the rim and the shadow of an object would leave a ghost
+    const qreal brush = qMax(1.0, mDrawOverlay->brushWidth() * scale);
+    const qreal grow = qMax(4.0, 0.03 * qMax(box.width() + brush, box.height() + brush));
+    const qreal width = brush + 2.0 * grow;
+
+    QImage mask(img.size(), QImage::Format_Grayscale8);
+    mask.fill(0);
+    QPainter p(&mask);
+    p.setPen(QPen(Qt::white, width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    for (const QPolygonF &s : std::as_const(strokes)) {
+        if (s.size() == 1)
+            p.drawPoint(s.first());
+        else
+            p.drawPolyline(s);
+    }
+    p.end();
+
+    const qreal r = width / 2.0 + 1.0;
+    const QRect bounds = box.adjusted(-r, -r, r, r).toAlignedRect().intersected(img.rect());
+    if (bounds.isEmpty()) {
+        endDraw();
+        return;
+    }
+
+    const int job = ++mEraseJob;
+    mEraseRunning = true;
+    mEraseRelease->stop();
+    mDrawOverlay->setLocked(true);
+    mEraseClock.start();
+    // the model may still be loading: the rest of that comes on top
+    mEraseWaitedForModel = !DkMobileEraser::isLoaded();
+    mEraseExpected = mEraseSeconds;
+    if (mEraseWaitedForModel) {
+        const qreal loading = mEraseLoadClock.isValid() ? mEraseLoadClock.elapsed() / 1000.0 : 0.0;
+        mEraseExpected += qMax(2.0, mEraseLoadSeconds - loading);
+    }
+    mEraseProgress->setValue(0);
+    mEraseLabel->setText((mEraseWaitedForModel ? tr("Loading the model… %1 s") : tr("Erasing… %1 s")).arg(0));
+    mEraseTimer->start();
+    updateChrome();
+
+    struct Result {
+        QImage img;
+        QString error;
+    };
+
+    auto *watcher = new QFutureWatcher<Result>(this);
+    connect(watcher, &QFutureWatcher<Result>::finished, this, [this, watcher, job] {
+        const Result res = watcher->result();
+        watcher->deleteLater();
+        eraseFinished(job, res.img, res.error);
+    });
+    watcher->setFuture(QtConcurrent::run([img, mask, bounds] {
+        Result res;
+        res.img = DkMobileEraser::erase(img, mask, bounds, &res.error);
+        return res;
+    }));
+}
+
+void DkMobileUi::eraseFinished(int job, const QImage &result, const QString &error)
+{
+    mEraseRelease->start();
+
+    if (job != mEraseJob || !mEraseRunning)
+        return; // cancelled meanwhile
+
+    mEraseRunning = false;
+    mEraseTimer->stop();
+    if (!mEraseWaitedForModel && !result.isNull())
+        mEraseSeconds = qBound(3.0, mEraseClock.elapsed() / 1000.0, 120.0);
+
+    QSharedPointer<DkImageContainerT> imgC = mCentral->getCurrentImage();
+
+    if (!result.isNull() && imgC && mDrawActive) {
+        imgC->setImage(result, tr("Erase"));
+        mViewport->setEditedImage(imgC);
+    } else if (!error.isEmpty()) {
+        mViewport->getController()->setInfo(tr("Erase failed: %1").arg(error), 6000);
+    }
+
+    endDraw();
+}
+
+void DkMobileUi::cancelErase()
+{
+    if (!mEraseRunning)
+        return;
+
+    DkMobileEraser::cancel();
+    mEraseJob++; // the result of the running job is dropped
+    mEraseRunning = false;
+    mEraseTimer->stop();
 }
 
 void DkMobileUi::createTextBar()
@@ -1249,6 +1509,9 @@ void DkMobileUi::createMenu()
     connect(mDrawAction, &QAction::triggered, this, &DkMobileUi::startDraw);
     mTextAction = mMenu->addAction(tr("Text"));
     connect(mTextAction, &QAction::triggered, this, &DkMobileUi::startText);
+    mEraseAction = mMenu->addAction(tr("Erase"));
+    mEraseAction->setVisible(DkMobileEraser::isAvailable());
+    connect(mEraseAction, &QAction::triggered, this, &DkMobileUi::startErase);
     mMenu->addSeparator();
     addAction(am.action(DkActionManager::panel_exif), tr("Image Info"));
     // our own entry: the desktop action is disabled in the gallery, fullscreen has to work there too
@@ -1266,6 +1529,7 @@ void DkMobileUi::createMenu()
         mRenameAction->setEnabled(!gallery && mCentral->getCurrentImage());
         mDrawAction->setEnabled(!gallery && DkActionManager::instance().action(DkActionManager::edit_crop)->isEnabled());
         mTextAction->setEnabled(mDrawAction->isEnabled());
+        mEraseAction->setEnabled(mDrawAction->isEnabled());
     });
 
     mMenuButton = new DkMobileMenuButton(mCentral);
@@ -1328,6 +1592,8 @@ void DkMobileUi::relayout()
 
     const int ph = mPanel->sizeHint().height();
     mPanel->setGeometry(0, bar.top() - ph, r.width(), ph);
+    const int eh = mErasePanel->sizeHint().height();
+    mErasePanel->setGeometry(0, bar.top() - eh, r.width(), eh);
 
     mMenuButton->setGeometry(6, 6, cornerButton, cornerButton);
     mCloseButton->setGeometry(r.width() - cornerButton - 8, 8, cornerButton, cornerButton);
@@ -1337,6 +1603,7 @@ void DkMobileUi::relayout()
                        static_cast<QWidget *>(mDrawBar),
                        static_cast<QWidget *>(mTextBar),
                        static_cast<QWidget *>(mPanel),
+                       static_cast<QWidget *>(mErasePanel),
                        static_cast<QWidget *>(mMenuButton),
                        static_cast<QWidget *>(mCloseButton)})
         w->raise();
@@ -1359,8 +1626,11 @@ void DkMobileUi::updateChrome()
 
     // leaving the image ends drawing
     if (mDrawActive && (!draw || text)) {
+        cancelErase();
         mDrawActive = false;
+        mEraseMode = false;
         mDrawOverlay->hide();
+        mDrawOverlay->setLocked(false);
         mDrawOverlay->clear();
     }
 
@@ -1370,6 +1640,9 @@ void DkMobileUi::updateChrome()
     mBar->setVisible(imageView && !crop && !draw && !mBarsHidden);
     mCropBar->setVisible(crop);
     mDrawBar->setVisible(draw && !text);
+    mErasePanel->setVisible(draw && !text && mEraseRunning);
+    mDrawUndoButton->setEnabled(!mEraseRunning && !mDrawOverlay->isEmpty());
+    mDrawApplyButton->setEnabled(!mEraseRunning);
     mTextBar->setVisible(text);
     mPanel->setVisible(imageView && !crop && !draw && mTool != tool_none);
     // a tap on the image hides the bar and the menu button, the next one brings them back
