@@ -42,7 +42,9 @@
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QDir>
 #include <QDrag>
+#include <QPainterPath>
 #include <QGraphicsSceneMouseEvent>
 #include <QInputDialog>
 #include <QLabel>
@@ -1268,9 +1270,140 @@ DkThumbScene::DkThumbScene(DkThumbLoader *thumbLoader, QWidget *parent /* = 0 */
                                        });
 }
 
+// DkFolderTile --------------------------------------------------------------------
+DkFolderTile::DkFolderTile(QGraphicsItem *parent)
+    : QGraphicsObject(parent)
+{
+}
+
+void DkFolderTile::setFolder(const QString &path, const QString &label, bool up)
+{
+    mPath = path;
+    mLabel = label;
+    mUp = up;
+    update();
+}
+
+void DkFolderTile::setSize(const QSizeF &size)
+{
+    if (size == mSize)
+        return;
+
+    prepareGeometryChange();
+    mSize = size;
+}
+
+QString DkFolderTile::path() const
+{
+    return mPath;
+}
+
+QRectF DkFolderTile::boundingRect() const
+{
+    return QRectF(QPointF(), mSize);
+}
+
+void DkFolderTile::paint(QPainter *p, const QStyleOptionGraphicsItem *, QWidget *)
+{
+    const QRectF r = boundingRect();
+    const QColor fg(200, 200, 200);
+
+    p->setRenderHint(QPainter::Antialiasing);
+    p->setPen(Qt::NoPen);
+    p->setBrush(QColor(255, 255, 255, 22));
+    p->drawRoundedRect(r, 6, 6);
+
+    // the symbol: an arrow for the way up, a folder otherwise; the name below it
+    const qreal iw = qMin(r.width(), r.height()) * 0.38;
+    const qreal ih = iw * 0.8;
+    const QRectF ir(r.center().x() - iw / 2, r.top() + r.height() * 0.24, iw, ih);
+    const qreal u = iw / 22.0; // the symbol is designed 22 wide
+    p->setPen(QPen(fg, qMax(1.6, 1.4 * u), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p->setBrush(Qt::NoBrush);
+
+    if (mUp) {
+        const QPointF c = ir.center();
+        p->drawLine(QPointF(c.x(), ir.bottom()), QPointF(c.x(), ir.top()));
+        p->drawLine(QPointF(c.x(), ir.top()), QPointF(c.x() - 6 * u, ir.top() + 6 * u));
+        p->drawLine(QPointF(c.x(), ir.top()), QPointF(c.x() + 6 * u, ir.top() + 6 * u));
+    } else {
+        QPainterPath folder;
+        folder.moveTo(ir.left(), ir.top());
+        folder.lineTo(ir.left() + 8 * u, ir.top());
+        folder.lineTo(ir.left() + 11 * u, ir.top() + 3 * u);
+        folder.lineTo(ir.right(), ir.top() + 3 * u);
+        folder.lineTo(ir.right(), ir.bottom());
+        folder.lineTo(ir.left(), ir.bottom());
+        folder.closeSubpath();
+        p->drawPath(folder);
+    }
+
+    QFont f = p->font();
+    f.setPixelSize(14);
+    p->setFont(f);
+    p->setPen(fg);
+
+    const QRectF tr(r.left() + 6, ir.bottom() + 6, r.width() - 12, r.bottom() - ir.bottom() - 10);
+    const QString text = QFontMetricsF(f).elidedText(mLabel, Qt::ElideMiddle, tr.width());
+    p->drawText(tr, Qt::AlignHCenter | Qt::AlignVCenter, text);
+}
+
+QString DkThumbScene::dirPath() const
+{
+    return mLoader ? mLoader->getDirPath() : QString();
+}
+
+void DkThumbScene::updateFolderTiles()
+{
+    mNumFolders = 0;
+
+    if (!DkSettingsManager::param().app().mobileUi)
+        return;
+
+    // the way up first, then the sub folders
+    struct Entry {
+        QString path;
+        QString label;
+        bool up;
+    };
+    QVector<Entry> entries;
+
+    const QString path = dirPath();
+    if (!path.isEmpty()) {
+        const QDir dir(path);
+
+        QDir parent(dir);
+        if (parent.cdUp()) {
+            QString name = parent.dirName();
+            if (name.isEmpty())
+                name = parent.absolutePath(); // the root
+            entries.append({parent.absolutePath(), name, true});
+        }
+
+        const QFileInfoList subDirs = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable,
+                                                        QDir::Name | QDir::IgnoreCase);
+        for (const QFileInfo &fi : subDirs)
+            entries.append({fi.absoluteFilePath(), fi.fileName(), false});
+    }
+
+    for (int i = 0; i < entries.size(); i++) {
+        if (i >= mFolderTiles.size()) {
+            auto *tile = new DkFolderTile();
+            addItem(tile);
+            mFolderTiles.append(tile);
+        }
+        mFolderTiles[i]->setFolder(entries[i].path, entries[i].label, entries[i].up);
+        mFolderTiles[i]->setVisible(true);
+    }
+    for (int i = entries.size(); i < mFolderTiles.size(); i++)
+        mFolderTiles[i]->setVisible(false);
+
+    mNumFolders = entries.size();
+}
+
 void DkThumbScene::updateLayout()
 {
-    if (mThumbs.empty())
+    if (mThumbs.empty() && mNumFolders == 0)
         return;
 
     QGraphicsView *view = getView();
@@ -1293,13 +1426,26 @@ void DkThumbScene::updateLayout()
 
     int psz = qRound(DkSettingsManager::param().display().thumbPreviewSize / view->devicePixelRatio());
     mNumCols = qMax(qFloor(((float)pSize.width() - mXOffset) / (psz + mXOffset)), 1);
-    mNumCols = qMin(mThumbs.size(), mNumCols);
+    if (mNumFolders == 0)
+        mNumCols = qMin(mThumbs.size(), mNumCols);
     mNumRows = qCeil((float)mThumbs.size() / mNumCols);
 
     int tso = psz + mXOffset;
-    setSceneRect(0, 0, mNumCols * tso + mXOffset, mNumRows * tso + mXOffset);
 
-    int cYOffset = mXOffset;
+    // mobile UI: the folders come first, square like the photos
+    const int folderHeight = psz;
+    const int folderRows = qCeil((float)mNumFolders / mNumCols);
+    const int foldersBottom = folderRows > 0 ? folderRows * (folderHeight + mXOffset) : 0;
+
+    for (int i = 0; i < mNumFolders && i < mFolderTiles.size(); i++) {
+        DkFolderTile *tile = mFolderTiles.at(i);
+        tile->setSize(QSizeF(psz, folderHeight));
+        tile->setPos(mXOffset + (i % mNumCols) * tso, mXOffset + (i / mNumCols) * (folderHeight + mXOffset));
+    }
+
+    setSceneRect(0, 0, mNumCols * tso + mXOffset, foldersBottom + mNumRows * tso + mXOffset);
+
+    int cYOffset = mXOffset + foldersBottom;
 
     for (int rIdx = 0; rIdx < mNumRows; rIdx++) {
         int cXOffset = mXOffset;
@@ -1435,6 +1581,7 @@ void DkThumbScene::updateThumbLabels()
         thumb->setVisible(false);
     }
 
+    updateFolderTiles();
     updateLayout();
 }
 
@@ -2120,6 +2267,10 @@ DkThumbsView::DkThumbsView(DkThumbScene *scene, QWidget *parent /* = 0 */)
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         // a few images start at the top instead of floating in the middle
         setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        // a graphics view asks for text input until its first focus change:
+        // an on-screen keyboard would pop up at the start and stay
+        setAttribute(Qt::WA_InputMethodEnabled, false);
+        viewport()->setAttribute(Qt::WA_InputMethodEnabled, false);
     }
 
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [&] {
@@ -2199,6 +2350,20 @@ void DkThumbsView::mouseReleaseEvent(QMouseEvent *event)
     if (event->button() == Qt::LeftButton) {
         // Selection happens on mouse release so click to select works and drag can work without modifier key
         DkThumbScene *sc = thumbsScene();
+
+        // mobile UI: a tap on a folder opens it in the gallery
+        if (auto *folder = dynamic_cast<DkFolderTile *>(sc->itemAt(mapToScene(event->pos()), QTransform()))) {
+            const int dist = (event->pos() - mMouseDownPos).manhattanLength();
+            if (dist <= QApplication::startDragDistance() * 2) {
+                const QString dirPath = folder->path();
+                QTimer::singleShot(0, sc, [sc, dirPath] {
+                    emit sc->loadFileSignal(dirPath, false);
+                });
+            }
+            event->accept();
+            return;
+        }
+
         DkThumbLabel *itemClicked = static_cast<DkThumbLabel *>(sc->itemAt(mapToScene(event->pos()), QTransform()));
 
         // If no item do nothing; this prevents misclick from clearing the selection
@@ -2385,7 +2550,7 @@ DkThumbScrollWidget::DkThumbScrollWidget(DkThumbLoader *thumbLoader,
         mMobileTitle = new QLabel(this);
         mMobileTitle->setObjectName("DkMobileGalleryTitle");
         mMobileTitle->setFixedHeight(64);
-        mMobileTitle->setIndent(68);
+        mMobileTitle->setIndent(54);
         mMobileTitle->setStyleSheet("QLabel#DkMobileGalleryTitle {font-size: 19px; font-weight: bold;}");
         layout->addWidget(mMobileTitle);
     }
@@ -2521,10 +2686,16 @@ void DkThumbScrollWidget::updateThumbs(QVector<QSharedPointer<DkImageContainerT>
     if (mMobileTitle) {
         // mobile UI: name of the folder and number of images
         QString title;
-        if (!thumbs.isEmpty() && thumbs.first()) {
+        const QString dirPath = mThumbsScene->dirPath();
+        if (!dirPath.isEmpty()) {
+            title = QDir(dirPath).dirName();
+            if (title.isEmpty())
+                title = dirPath; // the root
+        } else if (!thumbs.isEmpty() && thumbs.first()) {
             title = QFileInfo(QFileInfo(thumbs.first()->filePath()).absolutePath()).fileName();
-            title += QString("  (%1)").arg(thumbs.size());
         }
+        if (!thumbs.isEmpty())
+            title += QString("  (%1)").arg(thumbs.size());
         mMobileTitle->setText(title);
     }
 

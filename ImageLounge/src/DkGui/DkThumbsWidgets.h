@@ -256,6 +256,28 @@ private:
     static constexpr QColor sNoImageBrush = QColor(100, 100, 100, 50);
 };
 
+// mobile UI: a folder in the gallery (sub folder or the way up), a tap opens it
+class DkFolderTile : public QGraphicsObject
+{
+    Q_OBJECT
+
+public:
+    explicit DkFolderTile(QGraphicsItem *parent = nullptr);
+
+    void setFolder(const QString &path, const QString &label, bool up);
+    void setSize(const QSizeF &size);
+    QString path() const;
+
+    QRectF boundingRect() const override;
+    void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget = nullptr) override;
+
+private:
+    QString mPath;
+    QString mLabel;
+    bool mUp = false;
+    QSizeF mSize = QSizeF(100, 56);
+};
+
 class DllCoreExport DkThumbScene : public QGraphicsScene
 {
     Q_OBJECT
@@ -264,6 +286,7 @@ public:
     explicit DkThumbScene(DkThumbLoader *thumbLoader, QWidget *parent = nullptr);
 
     void updateLayout();
+    QString dirPath() const;
     QStringList getSelectedFiles() const;
     QVector<DkThumbLabel *> getSelectedThumbs() const;
     void thumbClicked(DkThumbLabel *thumb, QMouseEvent *event);
@@ -279,6 +302,7 @@ public:
 
 public slots:
     void updateThumbLabels();
+    void updateFolderTiles();
     void cancelLoading();
     void increaseThumbs();
     void decreaseThumbs();
@@ -313,6 +337,8 @@ private:
     int mSelectionCursor = -1; // last visited item with keyboard or mouse click
 
     QVector<DkThumbLabel *> mThumbLabels;
+    QVector<DkFolderTile *> mFolderTiles; // mobile UI
+    int mNumFolders = 0;
     QSharedPointer<DkImageLoader> mLoader;
     QVector<DkFileInfo> mThumbs;
     DkThumbLoader *mThumbLoader;

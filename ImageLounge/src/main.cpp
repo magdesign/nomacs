@@ -84,6 +84,19 @@ int main(int argc, char *argv[])
     QApplication::setAttribute(Qt::AA_DontShowIconsInMenus, true);
 #endif
 
+#ifdef Q_OS_LINUX
+    // file dialogs of the system (xdg-desktop-portal) on desktops without a Qt platform theme of their own,
+    // e.g. the compositors used on phones; KDE and the GTK desktops are detected by Qt itself
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORMTHEME")) {
+        const QByteArray desktop = qgetenv("XDG_CURRENT_DESKTOP").toLower();
+        bool known = false;
+        for (const char *d : {"kde", "gnome", "unity", "cinnamon", "mate", "xfce", "lxde", "lxqt", "pantheon", "budgie"})
+            known = known || desktop.contains(d);
+        if (!known)
+            qputenv("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
+    }
+#endif
+
     QApplication app(argc, (char **)argv);
 
 #ifdef Q_OS_LINUX

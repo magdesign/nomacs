@@ -37,10 +37,13 @@
 #include "DkViewPort.h"
 #include "DkWidgets.h"
 
+#include <QApplication>
 #include <QBoxLayout>
+#include <QDialog>
 #include <QEvent>
 #include <QGuiApplication>
 #include <QGestureEvent>
+#include <QInputMethod>
 #include <QLabel>
 #include <QLineEdit>
 #include <QTouchEvent>
@@ -67,8 +70,9 @@ const int barBottomGap = 28;
 const int iconSize = 28;
 const int cornerButton = 52;
 
-const QColor iconColor(240, 240, 240);
-const QColor iconColorGroup(190, 190, 190);
+// one light grey for all icons of the bars
+const QColor iconColor(200, 200, 200);
+const QColor iconColorGroup(200, 200, 200);
 
 // crop ratios offered by the ratio button, 0:0 is free
 struct CropRatio {
@@ -115,7 +119,7 @@ const char *mobileStyleSheet = R"(
     background: transparent;
 }
 #DkMobileEditPanel {
-    background-color: rgba(30, 30, 30, 235);
+    background-color: rgba(30, 30, 30, 150);
     border: none;
 }
 #DkMobileEditPanel QLabel {
@@ -210,7 +214,8 @@ void DkMobileMenuButton::paintEvent(QPaintEvent *)
     p.setRenderHint(QPainter::Antialiasing);
 
     // a triangle pointing down with round corners
-    const qreal s = qMin(width(), height());
+    // drawn as small as the title next to it, the button itself stays finger sized
+    const qreal s = qMin(qMin(width(), height()), 24);
     const QPointF c(width() / 2.0, height() / 2.0);
     const qreal w = s * 0.46;
     const qreal h = s * 0.36;
@@ -495,6 +500,15 @@ bool DkMobileTextOverlay::event(QEvent *event)
     if (swallowGesture(event) || swallowShortcut(event))
         return true;
 
+    // no text is typed into this layer: with the focus here an on-screen keyboard has to go
+    if (event->type() == QEvent::InputMethodQuery) {
+        auto *query = static_cast<QInputMethodQueryEvent *>(event);
+        if (query->queries() & Qt::ImEnabled)
+            query->setValue(Qt::ImEnabled, false);
+        query->accept();
+        return true;
+    }
+
     if (event->type() == QEvent::KeyPress) {
         emit keyTyped(static_cast<QKeyEvent *>(event)); // typing goes on in the text field
         event->accept();
@@ -508,6 +522,9 @@ bool DkMobileTextOverlay::event(QEvent *event)
     switch (event->type()) {
     case QEvent::TouchBegin:
     case QEvent::TouchUpdate: {
+        if (event->type() == QEvent::TouchBegin)
+            emit placingStarted();
+
         auto *te = static_cast<QTouchEvent *>(event);
 
         QVector<QPointF> pts;
@@ -566,6 +583,7 @@ bool DkMobileTextOverlay::event(QEvent *event)
 // mouse: drag moves, the wheel scales, shift + wheel rotates
 void DkMobileTextOverlay::mousePressEvent(QMouseEvent *event)
 {
+    emit placingStarted();
     mLastMouse = event->position();
     event->accept();
 }
@@ -799,6 +817,7 @@ DkMobileUi::DkMobileUi(DkNoMacs *window)
     connect(am.action(DkActionManager::edit_crop), &QAction::changed, this, &DkMobileUi::updateEnabled);
 
     mCentral->installEventFilter(this);
+    mWindow->installEventFilter(this); // fullscreen
 
     // the crop action is synced silently with its widget, so we watch the widget
     mViewport->getController()->getCropWidget()->installEventFilter(this);
@@ -1034,27 +1053,47 @@ void DkMobileUi::createTextBar()
 {
     mTextOverlay = new DkMobileTextOverlay(mViewport);
 
-    // the text is typed at the top: an on-screen keyboard covers the lower half
-    mTextEdit = new QLineEdit(mCentral);
+    // The text is typed in a window of its own. Qt's Wayland text input is only switched off when a window
+    // loses the keyboard focus, not when the focus moves away from a text field inside of a window: with the
+    // field in the main window an on-screen keyboard would stay while the label is placed.
+    // The window covers the image (transparent but for the text field) so that a touch beside the field
+    // arrives here and we can close it while it still has the focus. If the focus is gone first, Qt
+    // switches text input on again for the main window and the keyboard stays as well.
+    mTextDialog = new QDialog(mWindow, Qt::Dialog | Qt::FramelessWindowHint);
+    mTextDialog->setObjectName("DkMobileTextDialog");
+    mTextDialog->setAttribute(Qt::WA_TranslucentBackground);
+    mTextDialog->setAttribute(Qt::WA_AcceptTouchEvents);
+    mTextDialog->setStyleSheet("QDialog#DkMobileTextDialog {background: transparent;}");
+    mTextDialog->installEventFilter(this);
+
+    mTextEdit = new QLineEdit(mTextDialog);
     mTextEdit->setObjectName("DkMobileTextEdit");
     mTextEdit->setPlaceholderText(tr("Type text…"));
     mTextEdit->setStyleSheet(
-        "QLineEdit#DkMobileTextEdit {background-color: rgba(40, 40, 40, 209); color: #ffffff; border: none;"
+        "QLineEdit#DkMobileTextEdit {background-color: rgba(40, 40, 40, 235); color: #ffffff; border: none; min-height: 36px;"
         "border-bottom: 2px solid #00ccff; padding: 6px 12px; font-size: 18px;}");
-    mTextEdit->hide();
+
+    auto *dialogLayout = new QVBoxLayout(mTextDialog);
+    dialogLayout->setContentsMargins(12, 0, 12, 0);
+    dialogLayout->addStretch(2); // above the label and an on-screen keyboard
+    dialogLayout->addWidget(mTextEdit);
+    dialogLayout->addStretch(7);
+
     connect(mTextEdit, &QLineEdit::textChanged, mTextOverlay, &DkMobileTextOverlay::setText);
     connect(mTextOverlay, &DkMobileTextOverlay::keyTyped, this, [this](QKeyEvent *event) {
         if (event->key() == Qt::Key_Escape) {
             finishText(false);
             return;
         }
-        mTextEdit->setFocus();
+        // only keys that type something, not a lone Shift or an arrow key
+        if (event->text().isEmpty())
+            return;
+        // a hardware keyboard: typing goes on in the text field
+        showTextInput();
         QCoreApplication::sendEvent(mTextEdit, event);
     });
-    connect(mTextEdit, &QLineEdit::returnPressed, this, [this] {
-        // done typing: hides the on-screen keyboard, the label can be placed
-        mTextOverlay->setFocus();
-    });
+    // done typing: the text window closes and takes an on-screen keyboard with it
+    connect(mTextEdit, &QLineEdit::returnPressed, mTextDialog, &QWidget::hide);
 
     mTextBar = new QFrame(mCentral);
     mTextBar->setObjectName("DkMobileCropBar"); // same look
@@ -1071,6 +1110,15 @@ void DkMobileUi::createTextBar()
     connect(cancel, &QToolButton::clicked, this, [this] {
         finishText(false);
     });
+
+    // back to typing
+    auto *edit = new QToolButton(mTextBar);
+    edit->setText("Aa");
+    edit->setToolTip(tr("Edit Text"));
+    edit->setFocusPolicy(Qt::NoFocus);
+    edit->setStyleSheet("QToolButton {color: #c8c8c8; font-size: 18px; font-weight: bold; padding: 0px 10px;}");
+    layout->addWidget(edit);
+    connect(edit, &QToolButton::clicked, this, &DkMobileUi::showTextInput);
 
     // opacity of the black box behind the text
     mTextOpacity = new QSlider(Qt::Horizontal, mTextBar);
@@ -1106,6 +1154,18 @@ void DkMobileUi::startText()
     mTextOverlay->setBackgroundOpacity(mTextOpacity->value() / 100.0); // keeps the last choice
     mTextActive = true;
     updateChrome();
+    showTextInput();
+}
+
+void DkMobileUi::showTextInput()
+{
+    if (!mTextActive)
+        return;
+
+    mTextDialog->setFixedSize(mWindow->size());
+    mTextDialog->show();
+    mTextDialog->raise();
+    mTextDialog->activateWindow();
     mTextEdit->setFocus();
 }
 
@@ -1141,7 +1201,7 @@ void DkMobileUi::finishText(bool apply)
     }
 
     mTextOverlay->hide();
-    mTextEdit->hide();
+    mTextDialog->hide();
     mTextEdit->clear();
     mTextActive = false;
     updateChrome();
@@ -1154,14 +1214,8 @@ void DkMobileUi::createMenu()
     mMenu = new QMenu(mCentral);
     mMenu->setStyleSheet(menuStyleSheet);
 
-    mGalleryAction = mMenu->addAction(tr("Gallery"));
-    connect(mGalleryAction, &QAction::triggered, this, [this] {
-        const bool gallery = mTabMode == DkTabInfo::tab_thumb_preview;
-        // back to the image only works if there is one
-        if (gallery && !mCentral->getCurrentImage())
-            return;
-        mCentral->showThumbView(!gallery);
-    });
+    // no gallery entry: pinching the image small leads there, a tap on a photo back;
+    // no open entries either: the gallery browses the folders
 
     // pinching the image small shows the gallery
     connect(mViewport, &DkBaseViewPort::pinchedSmall, this, [this] {
@@ -1185,8 +1239,8 @@ void DkMobileUi::createMenu()
         return a;
     };
 
-    addAction(am.action(DkActionManager::file_open), tr("Open Image…"));
-    addAction(am.action(DkActionManager::file_open_dir), tr("Open Folder…"));
+    mRenameAction = mMenu->addAction(tr("Rename"));
+    connect(mRenameAction, &QAction::triggered, am.action(DkActionManager::file_rename), &QAction::trigger);
     mMenu->addSeparator();
     addAction(am.action(DkActionManager::edit_undo), tr("Undo"));
     addAction(am.action(DkActionManager::edit_redo), tr("Redo"));
@@ -1197,15 +1251,17 @@ void DkMobileUi::createMenu()
     connect(mTextAction, &QAction::triggered, this, &DkMobileUi::startText);
     mMenu->addSeparator();
     addAction(am.action(DkActionManager::panel_exif), tr("Image Info"));
-    addAction(am.action(DkActionManager::view_fullscreen), tr("Fullscreen"));
+    QAction *fullscreen = addAction(am.action(DkActionManager::view_fullscreen), tr("Fullscreen"));
+    connect(mMenu, &QMenu::aboutToShow, fullscreen, [this, fullscreen] {
+        fullscreen->setText(mWindow->isFullScreen() ? tr("Exit Fullscreen") : tr("Fullscreen"));
+    });
     addAction(am.action(DkActionManager::edit_preferences), tr("Settings"));
     mMenu->addSeparator();
     addAction(am.action(DkActionManager::file_exit), tr("Quit"));
 
     connect(mMenu, &QMenu::aboutToShow, this, [this] {
         const bool gallery = mTabMode == DkTabInfo::tab_thumb_preview;
-        mGalleryAction->setText(gallery ? tr("Back to Image") : tr("Gallery"));
-        mGalleryAction->setEnabled(!gallery || mCentral->getCurrentImage());
+        mRenameAction->setEnabled(!gallery && mCentral->getCurrentImage());
         mDrawAction->setEnabled(!gallery && DkActionManager::instance().action(DkActionManager::edit_crop)->isEnabled());
         mTextAction->setEnabled(mDrawAction->isEnabled());
     });
@@ -1218,6 +1274,24 @@ void DkMobileUi::createMenu()
 
 bool DkMobileUi::eventFilter(QObject *obj, QEvent *event)
 {
+    if (obj == mTextDialog) {
+        // a touch beside the text field: done typing. The window is closed while it still has the keyboard
+        // focus, see createTextBar()
+        if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::TouchBegin) {
+            mTextDialog->hide();
+            return true;
+        }
+        return QObject::eventFilter(obj, event);
+    }
+
+    if (obj == mWindow) {
+        if (event->type() == QEvent::WindowStateChange) {
+            mBarsHidden = false; // entering and leaving fullscreen start with the bars
+            QMetaObject::invokeMethod(this, &DkMobileUi::updateChrome, Qt::QueuedConnection);
+        }
+        return QObject::eventFilter(obj, event);
+    }
+
     if (obj == mCentral && (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
         relayout();
     } else if (obj != mCentral && (event->type() == QEvent::Show || event->type() == QEvent::Hide)) {
@@ -1249,7 +1323,6 @@ void DkMobileUi::relayout()
     mDrawOverlay->setGeometry(mViewport->rect());
     mTextBar->setGeometry(bar);
     mTextOverlay->setGeometry(mViewport->rect());
-    mTextEdit->setGeometry(0, 0, r.width(), 48);
 
     const int ph = mPanel->sizeHint().height();
     mPanel->setGeometry(0, bar.top() - ph, r.width(), ph);
@@ -1261,7 +1334,6 @@ void DkMobileUi::relayout()
                        static_cast<QWidget *>(mCropBar),
                        static_cast<QWidget *>(mDrawBar),
                        static_cast<QWidget *>(mTextBar),
-                       static_cast<QWidget *>(mTextEdit),
                        static_cast<QWidget *>(mPanel),
                        static_cast<QWidget *>(mMenuButton),
                        static_cast<QWidget *>(mCloseButton)})
@@ -1280,7 +1352,7 @@ void DkMobileUi::updateChrome()
     if (mTextActive && !text) {
         mTextActive = false;
         mTextOverlay->hide();
-        mTextEdit->hide();
+        mTextDialog->hide();
     }
 
     // leaving the image ends drawing
@@ -1297,8 +1369,8 @@ void DkMobileUi::updateChrome()
     mCropBar->setVisible(crop);
     mDrawBar->setVisible(draw && !text);
     mTextBar->setVisible(text);
-    mTextEdit->setVisible(text);
     mPanel->setVisible(imageView && !crop && !draw && mTool != tool_none);
+    // a tap on the image hides the bar and the menu button, the next one brings them back
     mMenuButton->setVisible((imageView && !crop && !draw && !mBarsHidden) || gallery);
     mCloseButton->setVisible(!imageView && !gallery);
 

@@ -391,6 +391,10 @@ void DkControlWidget::toggleHUD(bool hide)
 
 void DkControlWidget::setWidgetsVisible(bool visible, bool saveSettings)
 {
+    // the mobile UI has none of the desktop panels
+    if (visible && DkSettingsManager::param().app().mobileUi)
+        return;
+
     mFilePreview->setVisible(visible, saveSettings);
     mFolderScroll->setVisible(visible, saveSettings);
     mMetaDataInfo->setVisible(visible, saveSettings);
@@ -403,12 +407,24 @@ void DkControlWidget::setWidgetsVisible(bool visible, bool saveSettings)
 
 void DkControlWidget::showPreview(bool visible)
 {
+    // desktop panel, not part of the mobile UI
+    if (DkSettingsManager::param().app().mobileUi) {
+        mFilePreview->activate(false, false);
+        return;
+    }
+
     bool saveSetting = visible || !mViewport->getImage().isNull();
     mFilePreview->activate(visible, saveSetting);
 }
 
 void DkControlWidget::showScroller(bool visible)
 {
+    // desktop panel, not part of the mobile UI
+    if (DkSettingsManager::param().app().mobileUi) {
+        mFolderScroll->activate(false, false);
+        return;
+    }
+
     bool saveSetting = visible || !mViewport->getImage().isNull();
     mFolderScroll->activate(visible, saveSetting);
 }
@@ -427,6 +443,12 @@ void DkControlWidget::showFileInfo(bool visible)
 
 void DkControlWidget::showPlayer(bool visible)
 {
+    // desktop panel, not part of the mobile UI
+    if (DkSettingsManager::param().app().mobileUi) {
+        mPlayer->activate(false, false);
+        return;
+    }
+
     bool saveSetting = visible || !mViewport->getImage().isNull();
     mPlayer->activate(visible, saveSetting);
 }
@@ -755,6 +777,7 @@ void DkControlWidget::setFullScreen(bool fullscreen)
     showWidgetsSettings();
 
     if (DkSettingsManager::param().slideShow().showPlayer && fullscreen && !mPlayer->getCurrentDisplaySetting()
+        && !DkSettingsManager::param().app().mobileUi
         && !mPlayer->isPlaying())
         mPlayer->showTemporarily();
 }

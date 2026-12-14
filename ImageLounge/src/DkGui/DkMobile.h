@@ -37,6 +37,7 @@
 
 class QAction;
 class QBoxLayout;
+class QDialog;
 class QKeyEvent;
 class QLabel;
 class QLineEdit;
@@ -163,6 +164,7 @@ public:
 
 signals:
     void keyTyped(QKeyEvent *event); // a key arrived here instead of the text field
+    void placingStarted(); // a finger went down on the label layer
 
 protected:
     bool event(QEvent *event) override;
@@ -222,6 +224,7 @@ private:
     void createTextBar();
     void startText();
     void finishText(bool apply);
+    void showTextInput();
     void createMenu();
     QToolButton *addBarButton(QBoxLayout *layout, const QString &icon, const QString &tip, bool group = false);
     QToolButton *addActionButton(QBoxLayout *layout, const QString &icon, QAction *action);
@@ -248,7 +251,7 @@ private:
     DkMobileMenuButton *mMenuButton = nullptr;
     QToolButton *mCloseButton = nullptr;
     QMenu *mMenu = nullptr;
-    QAction *mGalleryAction = nullptr;
+    QAction *mRenameAction = nullptr;
 
     QFrame *mBar = nullptr;
     QFrame *mCropBar = nullptr;
@@ -260,6 +263,7 @@ private:
     QFrame *mTextBar = nullptr;
     DkMobileTextOverlay *mTextOverlay = nullptr;
     QLineEdit *mTextEdit = nullptr;
+    QDialog *mTextDialog = nullptr;
     QSlider *mTextOpacity = nullptr;
     QAction *mTextAction = nullptr;
     bool mTextActive = false;

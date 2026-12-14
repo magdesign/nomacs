@@ -77,6 +77,12 @@ DkViewPort::DkViewPort(DkThumbLoader *thumbLoader, QWidget *parent)
     mRepeatZoomTimer = new QTimer(this);
     mAnimationTimer = new QTimer(this);
 
+    if (DkSettingsManager::param().app().mobileUi) {
+        // no text is typed into the image: keeps an on-screen keyboard away (see DkThumbsView)
+        setAttribute(Qt::WA_InputMethodEnabled, false);
+        viewport()->setAttribute(Qt::WA_InputMethodEnabled, false);
+    }
+
     // try loading a custom file
     mImgBg.load(QFileInfo(QApplication::applicationDirPath(), "bg.png").absoluteFilePath());
     // the corner logo would sit under the bar of the mobile UI
